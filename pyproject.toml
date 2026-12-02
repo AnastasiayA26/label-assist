@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-annotation-lab"
+version = "0.1.0"
+description = "Validation of classification and named-entity annotations"
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.9,<3", "PyYAML>=6,<7"]
+
+[tool.setuptools.packages.find]
+include = ["annotator*"]

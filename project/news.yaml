@@ -1,0 +1,7 @@
+project_id: news-cpu
+name: Новости — классификация
+task: classification
+labels: [World, Sports, Business, Sci/Tech]
+instruction: >-
+  Выберите одну основную тему новости: World — мировые события и политика;
+  Sports — спорт; Business — экономика и бизнес; Sci/Tech — наука и технологии.
