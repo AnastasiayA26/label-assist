@@ -59,3 +59,23 @@ PY
 ```
 
 Ожидаемый вывод — три строки: `Анна PER`, `Яндексе ORG` и `Москве LOC`. Если поменять последнюю границу с 32 на 50, валидатор сообщит, что диапазон выходит за пределы текста.
+
+## Хранение разметки в SQLite
+
+Пример загружает русские новости из CSV в локальную базу. Повторный импорт тех же текстов пропускает дубликаты.
+
+```bash
+python - <<'PYTHON'
+from annotator.config import load_project
+from annotator.db import Store
+from annotator.importers import read_records
+
+project = load_project("project/news.yaml")
+store = Store("data/annotations.sqlite3")
+store.init_project(project)
+added = store.import_items(project.project_id, read_records("data/examples/ru-news.csv"))
+print("Добавлено текстов:", added)
+PYTHON
+```
+
+Каждый текст могут независимо разметить два участника. При расхождении их ответов решение арбитра записывается отдельно. Проверить выдачу заданий, сохранение ответов и повторный импорт можно командой `uv run --group dev python -m pytest`.

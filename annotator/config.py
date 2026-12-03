@@ -23,6 +23,12 @@ class ProjectConfig(BaseModel):
     task: Literal["classification", "ner"]
     labels: list[str] = Field(min_length=1)
     instruction: str = Field(min_length=1)
+    prompt_version: str = Field(default="v1", min_length=1)
+    seed: int = 42
+    demo: bool = False
+
+    def definition(self) -> dict[str, Any]:
+        return self.model_dump(mode="json")
 
     @field_validator("labels")
     @classmethod
