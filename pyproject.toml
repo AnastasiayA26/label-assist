@@ -5,9 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-annotation-lab"
 version = "0.1.0"
-description = "Validation of classification and named-entity annotations"
+description = "Validation and SQLite storage for text annotations"
 requires-python = ">=3.11"
 dependencies = ["pydantic>=2.9,<3", "PyYAML>=6,<7"]
+
+[dependency-groups]
+dev = ["pytest>=8,<9"]
 
 [tool.setuptools.packages.find]
 include = ["annotator*"]
