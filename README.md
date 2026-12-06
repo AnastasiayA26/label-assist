@@ -31,7 +31,9 @@ APP_IMAGE=ghcr.io/anastasiaya26/label-assist:latest docker compose up --no-build
 
 ## Устройство
 
-Streamlit и CLI используют общий код `annotator/`, SQLite хранит подсказки и ответы раздельно, модель вызывается через OpenAI-совместимый HTTP API. В NER модель возвращает текст имени и тип, а позиции вычисляет код. [Схема архитектуры](docs/images/architecture.svg).
+![Архитектура Annotation Lab](docs/images/architecture.svg)
+
+Streamlit и CLI используют общий код `annotator/`, SQLite хранит подсказки и ответы раздельно, модель вызывается через OpenAI-совместимый HTTP API. В NER модель возвращает текст имени и тип, а позиции вычисляет код.
 
 ## Откуда скачать данные
 
