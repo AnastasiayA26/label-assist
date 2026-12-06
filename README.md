@@ -98,6 +98,8 @@ docker compose exec app label export news-cpu /data/out.jsonl --format jsonl
 
 ## Проверки
 
+Для запуска проверок вне Docker нужны Python 3.11+ и [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
 ```bash
 uv sync --locked --group dev
 uv run --locked pytest -m 'not slow'
@@ -120,12 +122,12 @@ uv run --locked mypy
 | Демо «20 новостей»: пересказы, подсказки Qwen, учебные ответы (`news20/`) | в репозитории | авторские пересказы новостей ТАСС и The Guardian, ссылки на оригиналы — в [news.jsonl](data/examples/news20/news.jsonl) | материалы проекта | — |
 | SIB-200: 500 пар EN/RU | скачивается | [dadelani/sib-200](https://github.com/dadelani/sib-200), ревизия `efad32e` | CC BY-SA 4.0 | `scripts/restore_benchmark_inputs.py` |
 | WikiNEuRal: 500 EN + 500 RU | скачивается | [Babelscape/wikineural](https://huggingface.co/datasets/Babelscape/wikineural), ревизия `74c9b9d` | CC BY-NC-SA 4.0 | `scripts/restore_benchmark_inputs.py` |
-| AG News: 200 текстов | скачивается | [fancyzhx/ag_news](https://huggingface.co/datasets/fancyzhx/ag_news), ревизия `eb185aa` | по карточке набора | `scripts/fetch_dataset.py --dataset ag_news --limit 200 --revision eb185aade064a813bc0b7f42de02595523103ca4 --output data/ag_news_200.jsonl` |
+| AG News: 200 текстов | скачивается | [fancyzhx/ag_news](https://huggingface.co/datasets/fancyzhx/ag_news), ревизия `eb185aa` | по карточке набора | `uv run --locked --extra data python scripts/fetch_dataset.py --dataset ag_news --limit 200 --revision eb185aade064a813bc0b7f42de02595523103ca4 --output data/ag_news_200.jsonl` |
 | Практикум NER: Wikipedia и Wikivoyage | локальная выборка | [Wikimedia Wikipedia](https://huggingface.co/datasets/wikimedia/wikipedia), [дампы RU](https://dumps.wikimedia.org/ruwikivoyage/) и [EN](https://dumps.wikimedia.org/enwikivoyage/) | CC BY-SA 3.0 / 4.0 | [Подготовка и импорт текстов](data/examples/corpora/practice/README.md) |
 | Выборка для ручной проверки эталона: 200 текстов WikiNEuRal | создаётся локально | из восстановленного WikiNEuRal | CC BY-NC-SA 4.0 | `scripts/make_gold_check_sample.py` |
 | Ответы модели и метрики | локально, `data/metrics/` | прогоны оценки | — | команды из раздела [«Как воспроизвести»](#как-воспроизвести) |
 
-Все скрипты запускаются как `uv run --locked python scripts/<имя>.py` из корня проекта. Авторы, ревизии и условия использования бенчмарков — в [ATTRIBUTION.md](data/examples/corpora/benchmarks/sources/ATTRIBUTION.md). Лицензии в таблице относятся к данным, а не к коду.
+Скрипты запускаются из корня проекта через `uv run --locked python scripts/<имя>.py`; для AG News команда выше также устанавливает дополнительную зависимость `datasets`. Авторы, ревизии и условия использования бенчмарков — в [ATTRIBUTION.md](data/examples/corpora/benchmarks/sources/ATTRIBUTION.md). Лицензии в таблице относятся к данным, а не к коду.
 
 ## Документация
 
