@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import httpx
 
-from annotator.config import load_project
+from annotator.config import label_group, load_project
 from annotator.logging_config import configure_logging
 from annotator.prelabel import OpenAIChatClient, predict_label
 
@@ -51,8 +51,16 @@ Span = tuple[int, int, str]
 EDGE_PUNCTUATION = " \t\"'«»“”„()[]"
 
 
-def spans(label: dict[str, Any] | None) -> set[Span]:
-    return {(e["start"], e["end"], e["label"]) for e in (label or {}).get("entities", [])}
+def spans(label: dict[str, Any] | None, groups: bool = False) -> set[Span]:
+    """(start, end, label) triples; with groups, ORG.company becomes ORG."""
+    return {
+        (e["start"], e["end"], (label_group(e["label"]) or e["label"]) if groups else e["label"])
+        for e in (label or {}).get("entities", [])
+    }
+
+
+def _detailed(label: dict[str, Any] | None) -> bool:
+    return any(label_group(e["label"]) for e in (label or {}).get("entities", []))
 
 
 def _prf(tp: int, n_predicted: int, n_gold: int) -> dict[str, float]:
@@ -88,11 +96,25 @@ def _strip_edges(text: str, items: set[Span]) -> set[Span]:
 
 
 def score(cases: list[dict[str, Any]]) -> dict[str, Any]:
+    """Strict span scores. Detailed GROUP.type predictions are reduced to groups when the
+    gold has groups only (WikiNEuRal: PER/ORG/LOC/MISC); gold with detailed types adds
+    group_level (both reduced) and type_accuracy (exact type among spans with right edges).
+    """
     tp = fp = fn = valid = 0
     span_tp = overlap_tp = normal_tp = n_gold = n_pred = 0
+    group_tp = typed_spans = typed_right = 0
+    detailed_gold = any(_detailed(case["gold"]) for case in cases)
     has_text = all("text" in case for case in cases)
     for case in cases:
-        gold, predicted = spans(case["gold"]), spans(case["prediction"])
+        gold = spans(case["gold"])
+        predicted = spans(case["prediction"], groups=not detailed_gold)
+        if detailed_gold:
+            group_tp += len(spans(case["gold"], True) & spans(case["prediction"], True))
+            edges = {p[:2]: p[2] for p in predicted}
+            for start, end, label in gold:
+                if (start, end) in edges:
+                    typed_spans += 1
+                    typed_right += edges[(start, end)] == label
         valid += case["prediction"] is not None
         tp += len(gold & predicted)
         fp += len(predicted - gold)
@@ -116,7 +138,33 @@ def score(cases: list[dict[str, Any]]) -> dict[str, Any]:
     }
     if has_text:
         result["edge_punctuation_normalised"] = _prf(normal_tp, n_pred, n_gold)
+    if detailed_gold:
+        result["group_level"] = _prf(group_tp, n_pred, n_gold)
+        result["type_accuracy"] = {
+            "spans_with_right_edges": typed_spans,
+            "exact_type": typed_right,
+            "rate": typed_right / typed_spans if typed_spans else 0.0,
+        }
     return result
+
+
+def by_label(cases: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Strict precision, recall and F1 for each label, reduced to groups like score()."""
+    detailed_gold = any(_detailed(case["gold"]) for case in cases)
+    counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])  # gold, predicted, tp
+    for case in cases:
+        gold = spans(case["gold"])
+        predicted = spans(case["prediction"], groups=not detailed_gold)
+        for item in gold:
+            counts[item[2]][0] += 1
+        for item in predicted:
+            counts[item[2]][1] += 1
+        for item in gold & predicted:
+            counts[item[2]][2] += 1
+    return {
+        label: {"gold": g, "predicted": p, "tp": tp, **_prf(tp, p, g)}
+        for label, (g, p, tp) in sorted(counts.items())
+    }
 
 
 def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
@@ -131,6 +179,7 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
         result[lang] = {
             "all": score(rows),
             "bins": {name: score(group) for name, group in sorted(bins.items())},
+            "by_label": by_label(rows),
             "mean_seconds": sum(r["seconds"] for r in rows) / len(rows),
         }
     return result
@@ -192,7 +241,9 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="With --rescore: score against these labels (e.g. a human consensus export)",
     )
-    parser.add_argument("--project", type=Path, default=Path("project/ner.yaml"))
+    parser.add_argument(
+        "--project", type=Path, default=Path("data/examples/corpora/benchmarks/wikineural.yaml")
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--limit", type=int, help="Use only the first N texts per language")
     parser.add_argument(
@@ -271,7 +322,10 @@ def main(argv: list[str] | None = None) -> int:
         "project": str(args.project),
         "prompt_version": config.prompt_version,
         "input": str(args.cases),
-        "scoring": "strict span: start, end and type must match; invalid answer = no spans",
+        "scoring": (
+            "strict span: start, end and type must match; invalid answer = no spans"
+            + ("; detailed types reduced to gold groups" if config.hierarchical else "")
+        ),
         "measured_at": time.strftime("%Y-%m-%d"),
         "summary": summarize(cases),
         "cases": cases,

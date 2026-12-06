@@ -1,11 +1,226 @@
-project_id: ner-cpu
-name: Именованные сущности
+# About 100 entity types in four groups (PER, ORG, LOC, MISC), adapted from fine-grained
+# typologies (FIGER, OntoNotes) for Russian and English news. A label is GROUP.type; the model
+# first finds names by group, then picks the detailed type within the group.
+project_id: ner-types
+name: Именованные сущности — 100 типов
 task: ner
-labels: [PER, ORG, LOC, MISC]
-instruction: >-
-  Выделите PER (люди), ORG (организации), LOC (места), MISC (другие имена собственные).
-  Впишите фрагмент так, как он написан в тексте, и выберите тип; позиции приложение вычислит само.
-  Сущности не должны пересекаться. Если сущностей нет, оставьте таблицу пустой.
-model_instruction: Find names of people (PER), organizations (ORG), locations (LOC) and other proper names (MISC). Copy each name exactly as written in the text.
-prompt_version: ner-cpu-v2
+labels:
+- PER.politician
+- PER.head_of_state
+- PER.official
+- PER.diplomat
+- PER.military
+- PER.athlete
+- PER.coach
+- PER.businessperson
+- PER.scientist
+- PER.doctor
+- PER.lawyer
+- PER.artist
+- PER.musician
+- PER.actor
+- PER.writer
+- PER.journalist
+- PER.religious_figure
+- PER.royalty
+- PER.activist
+- PER.fictional
+- PER.other
+- ORG.government
+- ORG.ministry
+- ORG.parliament
+- ORG.court
+- ORG.political_party
+- ORG.military
+- ORG.law_enforcement
+- ORG.international_org
+- ORG.ngo
+- ORG.company
+- ORG.bank
+- ORG.stock_exchange
+- ORG.media
+- ORG.airline
+- ORG.sports_team
+- ORG.sports_body
+- ORG.university
+- ORG.school
+- ORG.research_institute
+- ORG.hospital
+- ORG.religious_org
+- ORG.cultural_org
+- ORG.band
+- ORG.armed_group
+- ORG.trade_union
+- ORG.other
+- LOC.country
+- LOC.region
+- LOC.city
+- LOC.district
+- LOC.village
+- LOC.continent
+- LOC.geopolitical_area
+- LOC.sea
+- LOC.river
+- LOC.lake
+- LOC.mountain
+- LOC.island
+- LOC.natural_area
+- LOC.park
+- LOC.street
+- LOC.building
+- LOC.facility
+- LOC.airport
+- LOC.station
+- LOC.port
+- LOC.stadium
+- LOC.road
+- LOC.celestial_body
+- LOC.other
+- MISC.nationality
+- MISC.language
+- MISC.religion
+- MISC.ideology
+- MISC.event
+- MISC.sports_event
+- MISC.war
+- MISC.election
+- MISC.holiday
+- MISC.festival
+- MISC.natural_disaster
+- MISC.law
+- MISC.award
+- MISC.product
+- MISC.vehicle
+- MISC.weapon
+- MISC.software
+- MISC.website
+- MISC.book
+- MISC.film
+- MISC.tv_show
+- MISC.music_work
+- MISC.artwork
+- MISC.currency
+- MISC.disease
+- MISC.drug
+- MISC.food
+- MISC.program
+- MISC.spacecraft
+- MISC.game
+- MISC.other
+label_names:
+  PER.politician: Политик
+  PER.head_of_state: Глава государства или правительства
+  PER.official: Чиновник, госслужащий
+  PER.diplomat: Дипломат
+  PER.military: Военный
+  PER.athlete: Спортсмен
+  PER.coach: Тренер
+  PER.businessperson: Предприниматель, руководитель компании
+  PER.scientist: Учёный
+  PER.doctor: Врач
+  PER.lawyer: Юрист, судья
+  PER.artist: Художник, деятель искусства
+  PER.musician: Музыкант
+  PER.actor: Актёр, режиссёр
+  PER.writer: Писатель, поэт
+  PER.journalist: Журналист, блогер
+  PER.religious_figure: Религиозный деятель
+  PER.royalty: Монарх, член королевской семьи
+  PER.activist: Общественный деятель, активист
+  PER.fictional: Вымышленный персонаж
+  PER.other: Другой человек
+  ORG.government: Правительство, администрация
+  ORG.ministry: Министерство, ведомство
+  ORG.parliament: Парламент, законодательный орган
+  ORG.court: Суд
+  ORG.political_party: Политическая партия
+  ORG.military: Армия, воинское подразделение
+  ORG.law_enforcement: Полиция, спецслужба
+  ORG.international_org: Международная организация
+  ORG.ngo: Фонд, НКО
+  ORG.company: Компания
+  ORG.bank: Банк, финансовая организация
+  ORG.stock_exchange: Биржа
+  ORG.media: СМИ, издание, телеканал
+  ORG.airline: Авиакомпания, перевозчик
+  ORG.sports_team: Спортивная команда, клуб
+  ORG.sports_body: Лига, федерация
+  ORG.university: Университет
+  ORG.school: Школа, колледж
+  ORG.research_institute: Научный институт, лаборатория
+  ORG.hospital: Больница, клиника
+  ORG.religious_org: Религиозная организация
+  ORG.cultural_org: Театр, музей, оркестр
+  ORG.band: Музыкальная группа
+  ORG.armed_group: Вооружённая группировка
+  ORG.trade_union: Профсоюз
+  ORG.other: Другая организация
+  LOC.country: Страна
+  LOC.region: Регион, штат, область
+  LOC.city: Город
+  LOC.district: Район, квартал
+  LOC.village: Посёлок, деревня
+  LOC.continent: Континент, часть света
+  LOC.geopolitical_area: Геополитический регион
+  LOC.sea: Океан, море, залив
+  LOC.river: Река
+  LOC.lake: Озеро
+  LOC.mountain: Гора, хребет
+  LOC.island: Остров
+  LOC.natural_area: Природная зона, заповедник
+  LOC.park: Парк, сад
+  LOC.street: Улица, площадь
+  LOC.building: Здание, сооружение
+  LOC.facility: Предприятие, станция, объект
+  LOC.airport: Аэропорт
+  LOC.station: Вокзал, станция
+  LOC.port: Порт
+  LOC.stadium: Стадион, арена
+  LOC.road: Дорога, трасса, мост
+  LOC.celestial_body: Небесное тело
+  LOC.other: Другое место
+  MISC.nationality: Национальность, народ
+  MISC.language: Язык
+  MISC.religion: Религия
+  MISC.ideology: Идеология, движение
+  MISC.event: Событие
+  MISC.sports_event: Соревнование, турнир
+  MISC.war: Война, конфликт
+  MISC.election: Выборы
+  MISC.holiday: Праздник
+  MISC.festival: Фестиваль, выставка
+  MISC.natural_disaster: Стихийное бедствие
+  MISC.law: Закон, договор, документ
+  MISC.award: Награда, премия
+  MISC.product: Продукт, товар, бренд
+  MISC.vehicle: Транспорт, модель машины
+  MISC.weapon: Оружие
+  MISC.software: Программа, приложение
+  MISC.website: Сайт, онлайн-сервис
+  MISC.book: Книга
+  MISC.film: Фильм
+  MISC.tv_show: Телепередача, сериал
+  MISC.music_work: Песня, альбом
+  MISC.artwork: Произведение искусства
+  MISC.currency: Валюта
+  MISC.disease: Болезнь
+  MISC.drug: Лекарство, вакцина
+  MISC.food: Блюдо, напиток
+  MISC.program: Проект, программа
+  MISC.spacecraft: Космический аппарат, миссия
+  MISC.game: Игра
+  MISC.other: Другое имя собственное
+group_names:
+  PER: Люди
+  ORG: Организации
+  LOC: Места
+  MISC: Другие имена
+allow_custom_labels: true
+instruction: 'Выделите имена собственные и выберите для каждого подробный тип. Типы объединены в четыре
+  группы: люди (PER), организации (ORG), места (LOC) и другие имена (MISC). Впишите фрагмент так, как
+  он написан в тексте; позиции приложение вычислит само. Если подходящего типа нет, выберите «Другой…»
+  в нужной группе или добавьте свой тип. Сущности не должны пересекаться.'
+model_instruction: Find names of people (PER), organizations (ORG), locations (LOC) and other proper names
+  (MISC). Copy each name exactly as written in the text.
+prompt_version: ner-types-v1
 seed: 42

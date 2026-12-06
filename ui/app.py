@@ -10,7 +10,9 @@ import inspect
 import io
 import itertools
 import json
+import logging
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -28,27 +30,76 @@ import yaml
 from annotated_text import annotated_text
 from annotated_text import parameters as annotation_style
 
-from annotator.config import ProjectConfig, load_llm_settings, load_project, validate_label
+from annotator.config import (
+    ProjectConfig,
+    label_group,
+    load_llm_settings,
+    load_project,
+    validate_label,
+)
 from annotator.db import Store
+from annotator.documents import DOCUMENT_TYPES, read_document
 from annotator.exporters import export_data, export_rows
 from annotator.importers import parse_records, read_records
 from annotator.logging_config import configure_logging
-from annotator.prelabel import MAX_INPUT_CHARS, OpenAIChatClient, predict_label
+from annotator.prelabel import MAX_INPUT_CHARS, OpenAIChatClient, predict_suggestion
 from annotator.reports import build_report
 
 DEMO_PAGE = "Быстрое демо"
 PAGES = {
     DEMO_PAGE: "один текст: подсказка модели → ваша проверка",
     "Разметка": "очередь текстов проекта для двух аннотаторов",
-    "Разногласия": "арбитр выбирает итог, если ответы разошлись",
-    "Статистика": "прогресс, κ Коэна, время, сравнение с моделью",
-    "Экспорт": "JSONL · CSV · Parquet · CoNLL",
-    "Предразметка": "подсказки модели сразу для всего проекта",
-    "Проекты и данные": "создать проект и загрузить тексты",
+    "Разногласия": "арбитр выбирает итог, если два человека ответили по-разному",
+    "Статистика": "",
+    "Экспорт": "",
+    "Предразметка": "модель заранее готовит подсказки для всех текстов проекта",
+    "Проекты и данные": "создать проект и загрузить много текстов сразу",
+}
+# What each team page is for; shown under its title so nobody has to guess.
+PAGE_GUIDES = {
+    "Разметка": (
+        "**Здесь команда размечает тексты проекта.** Тексты не вводятся вручную: они приходят "
+        "из очереди выбранного проекта (загрузить свои тексты можно в «Проекты и данные»).\n\n"
+        "1. Выберите проект и войдите под своим именем.\n"
+        "2. Приложение выдаст следующий текст; проверьте подсказку модели и сохраните свой ответ.\n"
+        "3. Каждый текст получают два разных человека. Их согласие считает «Статистика», "
+        "а спорные тексты решает арбитр в «Разногласиях».\n\n"
+        "Чтобы просто попробовать модель на своём тексте, откройте «Быстрое демо»."
+    ),
+    "Разногласия": (
+        "**Здесь арбитр решает спорные тексты.** Каждый текст в «Разметке» независимо размечают "
+        "два человека. Если их ответы разошлись, текст попадает сюда: арбитр видит оба ответа "
+        "и подсказку модели (только для справки, модель не голосует) и сохраняет итоговую метку. "
+        "Исходные ответы остаются в базе.\n\n"
+        "Входить не нужно: имя арбитра спрашивается при сохранении. Готовые примеры споров — "
+        "в демо-проектах (рядом с названием проекта указано число спорных текстов)."
+    ),
+    "Предразметка": (
+        "**Здесь модель размечает весь проект заранее.** Это не замена людям: модель "
+        "один раз проходит по всем новым текстам и сохраняет подсказки. Потом в «Разметке» "
+        "подсказка появляется сразу, без ожидания модели. Нужна после загрузки большой пачки "
+        "текстов; для учебных текстов подсказки уже готовы."
+    ),
+    "Проекты и данные": (
+        "**Здесь настраивают проекты.** Проект — это одна задача (тема текста или имена в "
+        "тексте), её список меток и очередь текстов. Здесь можно создать новый проект из YAML, "
+        "загрузить сразу много текстов (JSONL, CSV, TXT, Word, PDF) с эталонными ответами "
+        "и запустить контрольную группу без подсказок. Для обычной разметки этот раздел не нужен: "
+        "пара текстов добавляется прямо в «Разметке»."
+    ),
 }
 COLORS = ["#e0e7ff", "#dcfce7", "#fef3c7", "#ffe4e6", "#cffafe", "#f3e8ff"]
 annotation_style.LABEL_OPACITY = 0.85
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+SAMPLE_FILES = [
+    (Path(__file__).resolve().parents[1] / "data/examples/files" / name, about)
+    for name, about in (
+        ("news-ru.txt", "новость о хоккее, TXT"),
+        ("letter-ru.docx", "письмо с именами и организациями, Word"),
+        ("report-ru.pdf", "новость о городском бюджете, PDF"),
+        ("science-en.pdf", "English science news, PDF"),
+    )
+]
 ROOT = Path(__file__).resolve().parents[1]
 NEWS20_COMPARISON = ROOT / "data/examples/news20/comparison.csv"
 # Russian explanations of the label codes used by the bundled projects.
@@ -85,15 +136,42 @@ SHORT_EXAMPLES = {
 OWN_TEXT = "Свой текст"
 
 
-def label_caption(label: str) -> str:
+# Demo events go to the JSON log with lengths and counts only, never the text itself.
+LOG = logging.getLogger("ui.demo")
+DEMO_STATS = {"hints": 0, "failed": 0, "seconds": [], "accepted": 0, "corrected": 0, "manual": 0}
+OTHER_TOPIC = "__other__"
+# Up to this many labels are shown as radio buttons; longer lists use a searchable dropdown.
+RADIO_LIMIT = 6
+
+
+def label_caption(label: str, config: ProjectConfig | None = None) -> str:
+    """Russian caption of a label: from the project's label_names or the built-in list."""
+    if config is not None and label in config.label_names:
+        caption = config.label_names[label]
+        group = label_group(label) if config.hierarchical else None
+        return f"{group} · {caption}" if group else caption
     help_text = LABEL_HELP.get(label)
     return f"{label} — {help_text}" if help_text else label
 
 
+def short_caption(label: str, config: ProjectConfig) -> str:
+    """Caption without the group prefix, for highlighted text."""
+    return config.label_names.get(label) or LABEL_HELP.get(label) or label
+
+
+def label_color(label: str, config: ProjectConfig) -> str:
+    """Detailed types share the colour of their group, so a text stays readable."""
+    keys = config.groups if config.hierarchical else config.labels
+    key = (label_group(label) or label) if config.hierarchical else label
+    return COLORS[keys.index(key) % len(COLORS)] if key in keys else COLORS[-1]
+
+
 def parse_import(raw: bytes, filename: str) -> list[dict[str, Any]]:
-    """Read UTF-8 JSONL/CSV without evaluating user-provided expressions."""
+    """Read UTF-8 JSONL/CSV, or a TXT file as one text, without evaluating user input."""
     if len(raw) > MAX_UPLOAD_BYTES:
         raise ValueError("Файл должен быть не больше 25 МБ. Большие файлы импортируйте через CLI.")
+    if Path(filename).suffix.lower().lstrip(".") in (*DOCUMENT_TYPES, "doc"):
+        return [{"text": read_document(raw, filename), "external_id": filename}]
     with io.StringIO(raw.decode("utf-8-sig"), newline="") as stream:
         records = parse_records(stream, filename)
     if not records:
@@ -102,6 +180,62 @@ def parse_import(raw: bytes, filename: str) -> list[dict[str, Any]]:
         if not isinstance(record.get("text"), str) or not record["text"].strip():
             raise ValueError(f"Элемент {number}: text должен быть непустой строкой.")
     return records
+
+
+def demo_text_from_file(raw: bytes, filename: str) -> str:
+    """Text of an uploaded TXT, Word or PDF file for the demo box, within its length limit."""
+    text = read_document(raw, filename)
+    if len(text) > MAX_INPUT_CHARS:
+        raise ValueError(
+            f"{filename}: {len(text)} символов, а в демо помещается {MAX_INPUT_CHARS}. "
+            "Сократите текст или загрузите его в проект."
+        )
+    return text
+
+
+def add_texts_block(store: Store, config: ProjectConfig, key: str, expanded: bool) -> None:
+    """Add texts to the current project without leaving the annotation page."""
+    with st.expander("Добавить тексты в этот проект", expanded=expanded):
+        with st.form(f"add-texts:{key}", clear_on_submit=True):
+            pasted = st.text_area(
+                "Вставьте текст",
+                max_chars=MAX_INPUT_CHARS,
+                height=120,
+                placeholder="Один текст целиком: новость, письмо, статья. Абзацы сохраняются.",
+            )
+            files = st.file_uploader(
+                "или загрузите файлы",
+                type=[*DOCUMENT_TYPES, "jsonl", "csv"],
+                accept_multiple_files=True,
+                help="TXT, Markdown, Word (.docx) и PDF — один файл = один текст. "
+                'JSONL — по объекту {"text": "..."} в строке, CSV — колонка text. '
+                "Текстовые файлы — в UTF-8.",
+            )
+            submitted = st.form_submit_button("Добавить в очередь", type="primary")
+        st.caption(
+            "Тексты сразу попадают в очередь проекта; повторы не добавляются. Эксперимент "
+            "с контрольной группой и новые проекты — в разделе «Проекты и данные»."
+        )
+    if not submitted:
+        return
+    try:
+        records = [{"text": pasted.strip()}] if pasted.strip() else []
+        for file in files or []:
+            records.extend(parse_import(file.getvalue(), file.name))
+        if not records:
+            raise ValueError("Вставьте текст или выберите файл.")
+        count = store.import_items(config.project_id, records)
+    except (ValueError, TypeError) as exc:
+        st.error(f"Тексты не добавлены: {exc}")
+        return
+    if count == 0:
+        st.info("Такие тексты уже есть в проекте — повторно они не добавляются.")
+        return
+    skipped = len(records) - count
+    st.session_state["notice"] = f"Добавлено текстов: {count}." + (
+        f" Уже были в проекте: {skipped}." if skipped else ""
+    )
+    st.rerun()
 
 
 def timer_elapsed(timer: dict[str, Any], now: float | None = None) -> float:
@@ -121,7 +255,7 @@ def timer_resume(timer: dict[str, Any], now: float | None = None) -> None:
         timer["running"] = True
 
 
-def preview_parts(text: str, entities: list[dict[str, Any]], labels: list[str]) -> list[Any]:
+def preview_parts(text: str, entities: list[dict[str, Any]], config: ProjectConfig) -> list[Any]:
     """Split validated spans for annotated_text, which HTML-escapes each part."""
     result: list[Any] = []
     cursor = 0
@@ -130,12 +264,7 @@ def preview_parts(text: str, entities: list[dict[str, Any]], labels: list[str]) 
         if cursor < start:
             result.append(text[cursor:start])
         result.append(
-            (
-                text[start:end],
-                label,
-                COLORS[labels.index(label) % len(COLORS)],
-                "#17212b",
-            )
+            (text[start:end], short_caption(label, config), label_color(label, config), "#17212b")
         )
         cursor = end
     if cursor < len(text):
@@ -210,22 +339,166 @@ def editor_payload(edited: pd.DataFrame, text: str) -> dict[str, Any]:
     return {"entities": entities}
 
 
-def label_legend(labels: list[str]) -> None:
+def plural(n: int, one: str, few: str, many: str) -> str:
+    """Russian noun form for a count: 1 тип, 2 типа, 5 типов, 21 тип, 102 типа."""
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def label_legend(config: ProjectConfig, used: list[str] | None = None) -> None:
+    """Colour key for the types found in this text; every type of the project on request.
+
+    With a detailed schema (about 100 types) only the types of the current text are shown,
+    so the annotator is not handed the whole list before the text has been analysed.
+    """
+    if config.hierarchical:
+        order = {label: index for index, label in enumerate(config.labels)}
+        found = sorted({label for label in used or [] if label in order}, key=order.__getitem__)
+        if found:
+            annotated_text(
+                *[
+                    part
+                    for label in found
+                    for part in (
+                        (short_caption(label, config), label_group(label) or label,
+                         label_color(label, config), "#17212b"),
+                        " ",
+                    )
+                ]
+            )  # fmt: skip
+        st.caption(
+            (f"Типов в этом тексте: {len(found)}. " if found else "")
+            + f"Всего в проекте {len(config.labels)} "
+            + plural(len(config.labels), "тип", "типа", "типов")
+            + f" в {len(config.groups)} группах — "
+            "в таблице начните вводить название типа, чтобы выбрать любой, или добавьте свой."
+        )
+        with st.expander(f"Все типы проекта ({len(config.labels)})"):
+            for group in config.groups:
+                members = [label for label in config.labels if label_group(label) == group]
+                st.markdown(
+                    f"**{config.group_caption(group)} ({group})**: "
+                    + ", ".join(short_caption(label, config) for label in members)
+                )
+        return
+    keys = [(label, short_caption(label, config), label) for label in config.labels]
     annotated_text(
         *[
             part
-            for label in labels
-            for part in (
-                (
-                    LABEL_HELP.get(label, label),
-                    label,
-                    COLORS[labels.index(label) % len(COLORS)],
-                    "#17212b",
-                ),
-                " ",
-            )
+            for key, caption, code in keys
+            for part in ((caption, code, label_color(key, config), "#17212b"), " ")
         ]
     )
+
+
+def suggested_topics(hint: dict[str, Any] | None) -> list[str]:
+    """Main topic of a model hint followed by its ranked alternatives."""
+    if not hint or "label" not in hint.get("label", {}):
+        return []
+    return [hint["label"]["label"], *hint.get("alternatives", [])]
+
+
+def suggestion_text(config: ProjectConfig, label: dict[str, Any], alternatives: list[str]) -> str:
+    text = f"Модель предлагает тему: **{label_caption(label['label'], config)}**"
+    if alternatives:
+        text += ". Также подходят: " + ", ".join(label_caption(a, config) for a in alternatives)
+    return text
+
+
+def topic_choice(
+    config: ProjectConfig,
+    ranked: list[str],
+    key: str,
+    current: str | None = None,
+    title: str = "Ваша метка",
+    model_ranked: bool = True,
+) -> str | None:
+    """Pick one label: ranked suggestions first, any other label from a searchable list.
+
+    Without suggestions a short label list is shown as radio buttons and a long one
+    (20 topics) as a dropdown, so annotators are not shown all topics as hints.
+    """
+    ranked = [label for label in dict.fromkeys(ranked) if label in config.labels]
+    if not ranked:
+        if len(config.labels) <= RADIO_LIMIT:
+            return st.radio(
+                title,
+                config.labels,
+                index=config.labels.index(current) if current in config.labels else None,
+                format_func=lambda label: label_caption(label, config),
+                key=key,
+            )
+        return st.selectbox(
+            title,
+            config.labels,
+            index=config.labels.index(current) if current in config.labels else None,
+            format_func=lambda label: label_caption(label, config),
+            placeholder="Начните вводить название темы",
+            key=key,
+        )
+    options = [*ranked, OTHER_TOPIC]
+    chosen = st.radio(
+        title,
+        options,
+        index=options.index(current) if current in ranked else None,
+        format_func=lambda label: (
+            "Другая — выбрать в списке ниже"
+            if label == OTHER_TOPIC
+            else label_caption(label, config)
+            + (
+                " (лучшее совпадение)"
+                if model_ranked and label == ranked[0] and len(ranked) > 1
+                else ""
+            )
+        ),
+        key=key,
+    )
+    rest = [label for label in config.labels if label not in ranked]
+    other = st.selectbox(
+        "Другая метка",
+        rest,
+        index=rest.index(current) if current in rest else None,
+        format_func=lambda label: label_caption(label, config),
+        placeholder="Если ни одна подсказка не подходит",
+        key=f"{key}:other",
+    )
+    if chosen == OTHER_TOPIC or (chosen is None and other is not None):
+        return other
+    return chosen
+
+
+def add_label_form(config: ProjectConfig, key: str, on_add: Any) -> None:
+    """Let an annotator add a missing label; on_add(name, group) stores it or raises."""
+    if not config.allow_custom_labels:
+        return
+    noun = "свой тип" if config.task == "ner" else "свою тему"
+    if added_message := st.session_state.pop(f"{key}:label-added", None):
+        st.success(added_message)
+    with st.expander(f"Нет подходящей метки? Добавьте {noun}"):
+        with st.form(f"{key}:new-label", clear_on_submit=True):
+            name = st.text_input("Название", max_chars=60, placeholder="Например, Футбольный клуб")
+            group = (
+                st.selectbox(
+                    "Группа",
+                    config.groups,
+                    format_func=lambda g: f"{g} — {config.group_caption(g)}",
+                )
+                if config.hierarchical
+                else None
+            )
+            added = st.form_submit_button("Добавить метку")
+        if added:
+            try:
+                on_add(name, group)
+                st.session_state[f"{key}:label-added"] = (
+                    f"Метка «{' '.join(name.split())}» добавлена — выберите её в списке."
+                )
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
 
 
 def _submit(label: str, **kwargs: Any) -> bool:
@@ -304,6 +577,21 @@ def _logout(store: Store) -> None:
             del st.session_state[key]
 
 
+def annotator_name(raw: str) -> str:
+    """A short login, not a sentence: 2–32 letters, digits, spaces, dots, hyphens; ≤ 3 words."""
+    name = " ".join(raw.split())
+    if not name:
+        raise ValueError("Введите имя или логин, например anna.")
+    if name.casefold() in {"model", "arbitrator"}:
+        raise ValueError("Имена model и arbitrator заняты системой — выберите другое.")
+    if not re.fullmatch(r"[\w.\- ]{2,32}", name) or len(name.split()) > 3:
+        raise ValueError(
+            "Введите короткое имя или логин, например anna или Анна К. Это поле не для текста: "
+            "тексты приходят из очереди проекта, а свой текст можно разметить в «Быстром демо»."
+        )
+    return name
+
+
 def _login(store: Store) -> str | None:
     username = st.session_state.get("username")
     if username:
@@ -313,14 +601,20 @@ def _login(store: Store) -> str | None:
             st.rerun()
         return username
     with st.form("login"):
-        name = st.text_input("Имя аннотатора", max_chars=64, placeholder="Например, anna")
+        name = st.text_input(
+            "Ваше имя (логин)",
+            max_chars=32,
+            placeholder="Например, anna",
+            help="Это не поле для текста: тексты приходят из очереди проекта. "
+            "Под этим именем сохраняются ваши ответы.",
+        )
         submit = st.form_submit_button("Начать работу", type="primary", use_container_width=True)
     if submit:
-        name = name.strip()
-        if not name or name.casefold() in {"model", "arbitrator"}:
-            st.error("Введите имя, отличное от model и arbitrator.")
+        try:
+            st.session_state["username"] = annotator_name(name)
+        except ValueError as exc:
+            st.error(str(exc))
         else:
-            st.session_state["username"] = name
             st.rerun()
     st.caption(
         "Для независимой разметки используйте разные имена. Каждый текст получает два человеческих ответа."
@@ -348,8 +642,13 @@ def _ner_editor(
             TYPE: st.column_config.SelectboxColumn(
                 TYPE,
                 options=config.labels,
+                format_func=lambda label: label_caption(str(label), config),
                 required=True,
-                help=", ".join(label_caption(label) for label in config.labels),
+                help=(
+                    "Начните вводить название типа, чтобы найти его в списке."
+                    if config.hierarchical
+                    else ", ".join(label_caption(label, config) for label in config.labels)
+                ),
             ),
             OCCURRENCE: st.column_config.NumberColumn(
                 OCCURRENCE,
@@ -363,8 +662,8 @@ def _ner_editor(
     )
 
 
-def _show_ner_help(labels: list[str]) -> None:
-    label_legend(labels)
+def _show_ner_help(config: ProjectConfig, used: list[str] | None = None) -> None:
+    label_legend(config, used)
     st.caption(
         "Одна строка таблицы — одна сущность. Чтобы добавить пропущенное имя, впишите его в "
         "пустую строку внизу таблицы и выберите тип. Чтобы убрать ошибку, выделите строку и удалите её. "
@@ -384,6 +683,7 @@ def annotation_page(store: Store, config: ProjectConfig, username: str) -> None:
     workspaces = st.session_state.setdefault("workspaces", {})
     work = workspaces.get(key)
     item = store.claim_next(config.project_id, username, active=active)
+    add_texts_block(store, config, f"{config.project_id}:{username}", expanded=item is None)
     if item is None:
         if work:
             timer_pause(work["timer"])
@@ -426,11 +726,9 @@ def annotation_page(store: Store, config: ProjectConfig, username: str) -> None:
         with st.container(border=True):
             st.markdown("**Предложение модели — проверьте перед сохранением**")
             if config.task == "classification":
-                st.write(hint["label"]["label"])
+                st.markdown(suggestion_text(config, hint["label"], hint.get("alternatives", [])))
             else:
-                annotated_text(
-                    *preview_parts(item["text"], hint["label"]["entities"], config.labels)
-                )
+                annotated_text(*preview_parts(item["text"], hint["label"]["entities"], config))
             st.caption(
                 f"{hint.get('model_id', config.model_id)} · промпт {hint.get('prompt_version', config.prompt_version)}"
             )
@@ -460,16 +758,19 @@ def annotation_page(store: Store, config: ProjectConfig, username: str) -> None:
         "Если отходите от компьютера, нажмите «Пауза». Фоновая вкладка сама не определяет ваше внимание."
     )
     if config.task == "ner":
-        _show_ner_help(config.labels)
+        _show_ner_help(config, [e["label"] for e in work["draft"].get("entities", [])])
+    add_label_form(
+        config,
+        widget_key,
+        lambda name, group: store.add_label(config.project_id, name, username, group),
+    )
     with st.form(f"form:{widget_key}"):
         if config.task == "classification":
-            current = work["draft"].get("label")
-            chosen = st.radio(
-                "Ваша метка",
-                config.labels,
-                index=config.labels.index(current) if current in config.labels else None,
-                format_func=label_caption,
-                key=f"{widget_key}:label",
+            chosen = topic_choice(
+                config,
+                suggested_topics(hint) if item["condition"] == "with_hint" else [],
+                f"{widget_key}:label",
+                current=work["draft"].get("label"),
             )
             draft = {"label": chosen}
         else:
@@ -527,20 +828,93 @@ def annotation_page(store: Store, config: ProjectConfig, username: str) -> None:
             st.caption(
                 "Чтобы увидеть изменения до сохранения, нажмите «Обновить предпросмотр». Если сущностей нет, удалите все строки."
             )
-            annotated_text(*preview_parts(item["text"], preview["entities"], config.labels))
+            annotated_text(*preview_parts(item["text"], preview["entities"], config))
         except (ValueError, TypeError, KeyError):
             st.caption("Предпросмотр появится после ввода корректных границ и типов сущностей.")
 
 
-def disagreements_page(store: Store, config: ProjectConfig, username: str) -> None:
-    st.subheader("Разногласия и арбитраж")
-    st.caption(
-        "Арбитраж сохраняет отдельное итоговое решение. Исходные ответы обоих аннотаторов остаются в базе и метриках."
+TASKS = {"classification": TASK_CLASSIFICATION, "ner": TASK_NER}
+
+
+def _open_project(project_id: str, task: str) -> None:
+    st.session_state["task_selector"] = task
+    st.session_state["project_selector"] = project_id
+
+
+def project_selector(store: Store, projects: list[dict[str, Any]], page: str) -> str | None:
+    """The task switch (same wording as the demo), then the projects of that task."""
+    tasks = [task for task in TASKS if any(row["task"] == task for row in projects)]
+    tasks += [task for task in TASKS if task not in tasks]
+    if st.session_state.get("task_selector") not in TASKS:
+        st.session_state["task_selector"] = tasks[0]
+    task: str = st.radio(
+        "Задача",
+        list(TASKS),
+        format_func=lambda key: TASKS[key],
+        horizontal=True,
+        key="task_selector",
     )
+    # Working projects first, then the read-only demonstrations.
+    ordered = sorted(
+        (row for row in projects if row["task"] == task),
+        key=lambda row: (row["demo"], row["name"]),
+    )
+    if not ordered:
+        st.info("Проектов с этой задачей пока нет. Создайте его в разделе «Проекты и данные».")
+        return None
+    disputes = dispute_counts(store) if page == "Разногласия" else {}
+    names = {
+        row["project_id"]: row["name"]
+        + (" · демо" if row["demo"] else "")
+        + (f" · спорных: {disputes[row['project_id']]}" if disputes.get(row["project_id"]) else "")
+        for row in ordered
+    }
+    if st.session_state.get("project_selector") not in names:
+        st.session_state["project_selector"] = next(iter(names))
+    return str(
+        st.selectbox(
+            "Проект",
+            list(names),
+            format_func=lambda pid: names[pid],
+            key="project_selector",
+            help="Проект — это задача, список меток и очередь текстов. Демо-проекты заполнены "
+            "учебными ответами для показа статистики и арбитража.",
+        )
+    )
+
+
+def dispute_counts(store: Store) -> dict[str, int]:
+    """Open disagreements per project, for the project selector and the empty page."""
+    return {
+        row["project_id"]: len(store.disagreements(row["project_id"]))
+        for row in store.list_projects()
+    }
+
+
+def disagreements_page(store: Store, config: ProjectConfig, username: str | None) -> None:
     disputes = store.disagreements(config.project_id)
     if not disputes:
-        st.success("Нет неразрешённых разногласий среди текстов с двумя ответами.")
+        st.success(
+            "В этом проекте спорных текстов нет: либо два человека ответили одинаково, "
+            "либо у текстов ещё нет двух ответов."
+        )
+        others = {
+            row["project_id"]: row
+            for row in store.list_projects()
+            if row["project_id"] != config.project_id
+        }
+        counts = {pid: n for pid, n in dispute_counts(store).items() if pid in others and n}
+        if counts:
+            st.write("Спорные тексты есть в других проектах:")
+            for pid, n in counts.items():
+                st.button(
+                    f"Открыть «{others[pid]['name']}» — спорных: {n}",
+                    key=f"open_disputes:{pid}",
+                    on_click=_open_project,
+                    args=(pid, others[pid]["task"]),
+                )
         return
+    st.write(f"Спорных текстов: **{len(disputes)}**")
     selected = st.selectbox(
         "Элемент",
         [row["id"] for row in disputes],
@@ -553,23 +927,49 @@ def disagreements_page(store: Store, config: ProjectConfig, username: str) -> No
         with st.container(border=True):
             st.write(f"**{response['annotator']}**")
             if config.task == "classification":
-                st.write(response["label"]["label"])
+                st.write(label_caption(response["label"]["label"], config))
             else:
-                annotated_text(
-                    *preview_parts(item["text"], response["label"]["entities"], config.labels)
+                annotated_text(*preview_parts(item["text"], response["label"]["entities"], config))
+    hint = store.get_hint(selected)
+    if hint:
+        with st.container(border=True):
+            st.caption(f"Подсказка модели {hint['model_id']} — для справки, не голос")
+            if config.task == "classification":
+                st.write(
+                    ", ".join(
+                        label_caption(label, config)
+                        for label in [hint["label"]["label"], *hint["alternatives"]]
+                    )
                 )
-    key = f"arb:{config.project_id}:{username}:{selected}"
+            else:
+                annotated_text(*preview_parts(item["text"], hint["label"]["entities"], config))
+    key = f"arb:{config.project_id}:{selected}"
     if config.task == "ner":
-        _show_ner_help(config.labels)
+        _show_ner_help(
+            config,
+            [e["label"] for r in item["annotations"] for e in r["label"]["entities"]],
+        )
+    add_label_form(
+        config,
+        key,
+        lambda name, group: store.add_label(config.project_id, name, username or "arbiter", group),
+    )
     with st.form(f"{key}:form"):
-        arbitrator = st.text_input("Имя арбитра", value=username, key=f"{key}:name")
+        arbitrator = st.text_input(
+            "Имя арбитра",
+            value=username or "",
+            max_chars=32,
+            placeholder="Например, arbiter",
+            key=f"{key}:name",
+        )
         if config.task == "classification":
-            label = st.radio(
-                "Итоговая метка",
-                config.labels,
-                index=None,
-                format_func=label_caption,
-                key=f"{key}:label",
+            # The two answers come first; any other topic stays one click away.
+            label = topic_choice(
+                config,
+                [response["label"]["label"] for response in item["annotations"]],
+                f"{key}:label",
+                title="Итоговая метка",
+                model_ranked=False,
             )
         else:
             # Start from the first answer: the arbitrator usually edits a few rows.
@@ -589,14 +989,15 @@ def disagreements_page(store: Store, config: ProjectConfig, username: str) -> No
                 else editor_payload(edited, item["text"])
             )
             payload = validate_label(config, item["text"], payload)
-            store.adjudicate(selected, arbitrator.strip(), payload)
+            store.adjudicate(selected, annotator_name(arbitrator), payload)
             _save_notice("Решение арбитра сохранено.")
             st.rerun()
         except (ValueError, TypeError, KeyError) as exc:
             st.error(str(exc))
 
 
-def news20_comparison(store: Store, project_id: str) -> None:
+def news20_comparison(store: Store, config: ProjectConfig) -> None:
+    project_id = config.project_id
     with st.expander("Сравнить ответы по одной новости"):
         with closing(store.connect()) as conn:
             items = {
@@ -618,14 +1019,26 @@ def news20_comparison(store: Store, project_id: str) -> None:
                 row for row in export_rows(store, project_id, "all") if row["item_id"] == item_id
             ]
             reviewers = {
-                r["annotator"]: r["label"]["label"] for r in rows if r["source"] == "human"
+                r["annotator"]: label_caption(r["label"]["label"], config)
+                for r in rows
+                if r["source"] == "human"
             }
-            model = next((r["label"]["label"] for r in rows if r["source"] == "model"), "—")
+            model = next(
+                (
+                    ", ".join(
+                        label_caption(label, config)
+                        for label in [r["label"]["label"], *r.get("alternatives", [])]
+                    )
+                    for r in rows
+                    if r["source"] == "model"
+                ),
+                "—",
+            )
             decision = next((r for r in rows if r["source"] == "adjudication"), None)
             final = "—"
             if decision:
                 status = f"Решение арбитра · {decision['annotator']}"
-                final = decision["label"]["label"]
+                final = label_caption(decision["label"]["label"], config)
             elif len(reviewers) < 2:
                 status = "Ожидает ответов разметчиков"
             elif len(set(reviewers.values())) == 1:
@@ -654,8 +1067,12 @@ def news20_comparison(store: Store, project_id: str) -> None:
 
 def stats_page(store: Store, config: ProjectConfig) -> None:
     st.subheader("Прогресс и качество")
-    if config.demo and config.project_id == "demo-news20" and config.task == "classification":
-        news20_comparison(store, config.project_id)
+    if (
+        config.demo
+        and config.project_id in {"demo-news20", "demo-news20-topics"}
+        and config.task == "classification"
+    ):
+        news20_comparison(store, config)
     counts = store.stats(config.project_id)
     columns = st.columns(4)
     columns[0].metric("Текстов", counts.get("items", 0))
@@ -702,6 +1119,45 @@ def stats_page(store: Store, config: ProjectConfig) -> None:
         first, second = st.columns(2)
         first.metric("Span F1: человек / человек", metric_value(human.get("span_f1")))
         second.metric("Span F1: человек / модель", metric_value(model.get("span_f1")))
+    if "group_level" in report:
+        groups = report["group_level"]
+        first, second = st.columns(2)
+        first.metric(
+            "Span F1 по группам: человек / человек",
+            metric_value(groups["human_human"].get("span_f1")),
+            help="Типы сведены к группам PER, ORG, LOC, MISC: совпадение «что это имя и какого рода».",
+        )
+        second.metric(
+            "Span F1 по группам: человек / модель",
+            metric_value(groups["human_model"].get("span_f1")),
+        )
+    if config.task == "classification" and report["suggestion_hits"]["annotations"]:
+        st.metric(
+            "Тема человека среди подсказок модели",
+            metric_value(report["suggestion_hits"]["rate"], percent=True),
+            help="Доля ответов, в которых выбранная человеком тема совпала с главной или дополнительной темой модели.",
+        )
+    if report["label_usage"]:
+        st.markdown("#### Какие метки используются")
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Метка": label_caption(row["label"], config),
+                        "Люди": row["human"],
+                        "Модель": row["model"],
+                        "Арбитр": row["adjudication"],
+                        "Добавлена разметчиком": "да" if row["custom"] else "",
+                    }
+                    for row in report["label_usage"][:20]
+                ]
+            ),
+            hide_index=True,
+            use_container_width=True,
+        )
+        st.caption(
+            f"Показаны до 20 самых частых меток из {len(config.labels)}. Полный список — в подробном отчёте."
+        )
     rows = []
     for condition, title in [("with_hint", "С подсказками"), ("without_hint", "Без подсказок")]:
         speed = report["speed"]["by_condition"][condition]
@@ -756,12 +1212,19 @@ def export_page(store: Store, config: ProjectConfig) -> None:
         st.caption(
             "CoNLL: токен и BIO-метка, пустая строка между текстами. Для исходных символьных границ используйте JSONL."
         )
-    export_key = f"export:{config.project_id}:{fmt}:{policy}"
+    groups = config.hierarchical and st.checkbox(
+        "Только группы PER / ORG / LOC / MISC",
+        key=f"groups:{config.project_id}",
+        help="Подробные типы (ORG · Компания) заменяются группой (ORG) — удобно для обучения обычной NER-модели.",
+    )
+    export_key = f"export:{config.project_id}:{fmt}:{policy}:{groups}"
     if st.button("Подготовить экспорт", type="primary"):
         try:
             with tempfile.TemporaryDirectory(prefix="annotation-export-") as tmp:
                 path = Path(tmp) / f"{config.project_id}.{fmt}"
-                count = export_data(store, config.project_id, path, format=fmt, policy=policy)
+                count = export_data(
+                    store, config.project_id, path, format=fmt, policy=policy, groups=groups
+                )
                 st.session_state[export_key] = {"data": path.read_bytes(), "count": count}
         except (ValueError, TypeError, OSError) as exc:
             st.error(f"Экспорт не выполнен: {exc}")
@@ -785,7 +1248,17 @@ def export_page(store: Store, config: ProjectConfig) -> None:
 
 
 def prelabel_page(store: Store, config: ProjectConfig, db_path: str) -> None:
-    st.subheader("Модель предлагает — человек решает")
+    total = store.stats(config.project_id)["items"]
+    pending = len(store.pending_model_items(config.project_id))
+    columns = st.columns(3)
+    columns[0].metric("Текстов в проекте", total)
+    columns[1].metric("С подсказкой", total - pending)
+    columns[2].metric("Ожидают подсказки", pending)
+    if total and not pending:
+        st.success(
+            "У всех текстов уже есть подсказки, запускать предразметку не нужно. "
+            "Она понадобится, когда в проект добавят новые тексты."
+        )
     if config.demo:
         st.info(
             "Чтобы запросить новые подсказки, выберите рабочий проект новостей или именованных сущностей."
@@ -880,7 +1353,10 @@ def projects_page(store: Store, selected: ProjectConfig | None) -> None:
     )
     with st.form(f"data_upload:{selected.project_id}"):
         data = st.file_uploader(
-            "Файл данных", type=["jsonl", "csv"], key=f"data:{selected.project_id}"
+            "Файл данных",
+            type=["jsonl", "csv", *DOCUMENT_TYPES],
+            key=f"data:{selected.project_id}",
+            help="JSONL или CSV — много текстов в одном файле; TXT, Word (.docx), PDF — один текст.",
         )
         experiment = st.checkbox(
             "Распределить тексты поровну: с подсказками / без подсказок",
@@ -921,12 +1397,14 @@ def demo_examples(name: str) -> tuple[dict[str, str], dict[str, str]]:
     return texts, languages
 
 
-def _show_suggestion(config: ProjectConfig, text: str, suggestion: dict[str, Any]) -> None:
+def _show_suggestion(
+    config: ProjectConfig, text: str, suggestion: dict[str, Any], alternatives: list[str]
+) -> None:
     if config.task == "classification":
-        st.markdown(f"Модель предлагает тему: **{label_caption(suggestion['label'])}**")
+        st.markdown(suggestion_text(config, suggestion, alternatives))
     elif suggestion["entities"]:
         st.markdown(f"Модель нашла фрагментов: **{len(suggestion['entities'])}**")
-        annotated_text(*preview_parts(text, suggestion["entities"], config.labels))
+        annotated_text(*preview_parts(text, suggestion["entities"], config))
     else:
         st.markdown("Модель не нашла в тексте имён, организаций или мест.")
 
@@ -939,7 +1417,10 @@ def _difference(
     if suggestion == final:
         return "Вы приняли подсказку модели без изменений."
     if config.task == "classification":
-        return f"Вы исправили тему: {suggestion['label']} → {final['label']}."
+        return (
+            f"Вы исправили тему: {label_caption(suggestion['label'], config)} → "
+            f"{label_caption(final['label'], config)}."
+        )
     before = {(e["start"], e["end"], e["label"]) for e in suggestion["entities"]}
     after = {(e["start"], e["end"], e["label"]) for e in final["entities"]}
     return (
@@ -948,25 +1429,97 @@ def _difference(
     )
 
 
+def demo_config(name: str) -> ProjectConfig:
+    """Bundled project plus labels added in this browser session (the demo has no database)."""
+    config = load_project(ROOT / "project" / f"{name}.yaml")
+    added = st.session_state.setdefault("demo_labels", {}).setdefault(name, {})
+    if not added:
+        return config
+    return config.model_copy(
+        update={"labels": [*config.labels, *added], "label_names": {**config.label_names, **added}}
+    )
+
+
+def _add_demo_label(name: str, config: ProjectConfig, caption: str, group: str | None) -> str:
+    label, caption = config.new_label(caption, group)
+    st.session_state["demo_labels"][name][label] = caption
+    return label
+
+
+def demo_stats() -> dict[str, Any]:
+    """Counters of this browser session; they reset when the page is reloaded."""
+    if "demo_stats" not in st.session_state:
+        st.session_state["demo_stats"] = {
+            key: list(value) if isinstance(value, list) else value
+            for key, value in DEMO_STATS.items()
+        }
+    return st.session_state["demo_stats"]
+
+
+def show_demo_metrics() -> None:
+    stats = demo_stats()
+    with st.expander(f"Метрики этой сессии · подсказок: {stats['hints']}"):
+        columns = st.columns(4)
+        columns[0].metric("Подсказок получено", stats["hints"])
+        columns[1].metric("Принято без изменений", stats["accepted"])
+        columns[2].metric("Исправлено", stats["corrected"])
+        seconds = stats["seconds"]
+        columns[3].metric(
+            "Среднее время ответа",
+            f"{sum(seconds) / len(seconds):.1f} с" if seconds else "—",
+        )
+        confirmed = stats["accepted"] + stats["corrected"]
+        notes = []
+        if confirmed:
+            notes.append(f"Доля принятых подсказок: {stats['accepted'] / confirmed:.0%}.")
+        if stats["manual"]:
+            notes.append(f"Размечено вручную без подсказки: {stats['manual']}.")
+        if stats["failed"]:
+            notes.append(f"Модель не ответила: {stats['failed']} раз(а).")
+        st.caption(
+            " ".join(notes)
+            or "Счётчики растут, когда вы получаете подсказку и подтверждаете разметку."
+        )
+        st.caption(
+            "События записываются в журнал приложения (`event`: `demo_hint`, `demo_confirmed`)."
+        )
+
+
+def _hint_size(config: ProjectConfig, suggestion: dict[str, Any], alternatives: list[str]) -> int:
+    if config.task == "classification":
+        return 1 + len(alternatives)
+    return len(suggestion["entities"])
+
+
 def demo_page() -> None:
     st.header("Модель предлагает — человек решает", anchor=False)
-    st.markdown(
-        "Попробуйте весь цикл на одном тексте: **выберите текст → получите подсказку модели → "
-        "проверьте и исправьте → скачайте результат**. Демо ничего не записывает в базу; "
-        "совместная работа двух аннотаторов — в разделе «Разметка»."
-    )
+    # Drawn after the steps below, so the counters already include this run's actions.
+    metrics_slot = st.container()
+    try:
+        _demo_steps()
+    finally:
+        with metrics_slot:
+            show_demo_metrics()
+
+
+def _demo_steps() -> None:
 
     st.subheader("Шаг 1. Выберите задачу и текст", anchor=False)
     task = st.radio("Задача", [TASK_CLASSIFICATION, TASK_NER], horizontal=True)
     news = task == TASK_CLASSIFICATION
     name = "news" if news else "ner"
-    config = load_project(ROOT / "project" / f"{name}.yaml")
-    st.caption(
-        "Модель выбирает одну тему для всего текста."
-        if news
-        else "Модель отмечает в тексте людей, организации, места и другие имена собственные."
-    )
-    label_legend(config.labels)
+    config = demo_config(name)
+    if news:
+        st.caption(
+            f"Тем в проекте: {len(config.labels)}. Модель прочитает текст и предложит "
+            f"до {config.suggestions} подходящих — остальные темы доступны в списке."
+        )
+    else:
+        st.caption(
+            "Модель находит имена людей, организаций, мест и другие имена собственные, "
+            f"а затем выбирает для каждого подробный тип — их {len(config.labels)} в "
+            f"{len(config.groups)} группах. Типы этого текста появятся после подсказки."
+        )
     examples, languages = demo_examples(name)
     selected = st.selectbox(
         "Пример текста",
@@ -975,12 +1528,48 @@ def demo_page() -> None:
         format_func=lambda title: title if title == OWN_TEXT else f"{languages[title]} · {title}",
         help="Есть короткие и длинные примеры на русском (RU) и английском (EN). Любой текст можно отредактировать.",
     )
+    text_key = f"demo-text:{name}:{selected}"
+    # The box keeps its own state so that a loaded file can replace the example text.
+    st.session_state.setdefault(text_key, examples[selected])
+    upload_key = f"demo-file:{name}:{selected}"
+
+    def load_file() -> None:
+        file = st.session_state.get(upload_key)
+        if file is None:
+            return
+        try:
+            st.session_state[text_key] = demo_text_from_file(file.getvalue(), file.name)
+            st.session_state.pop("demo-file-error", None)
+        except ValueError as exc:
+            st.session_state["demo-file-error"] = str(exc)
+
+    st.file_uploader(
+        "Или загрузите файл: TXT, Word (.docx), PDF",
+        type=list(DOCUMENT_TYPES),
+        key=upload_key,
+        on_change=load_file,
+        help="Текст файла появится в поле ниже; его можно отредактировать. Скан без текстового "
+        "слоя прочитать нельзя.",
+    )
+    with st.expander("Примеры файлов для загрузки"):
+        st.caption(
+            "Скачайте пример и загрузите его кнопкой выше. Тексты и имена в них придуманы для демо."
+        )
+        for path, about in SAMPLE_FILES:
+            if path.exists():
+                st.download_button(
+                    f"{path.name} — {about}",
+                    path.read_bytes(),
+                    file_name=path.name,
+                    key=f"sample:{name}:{selected}:{path.name}",
+                )
+    if error := st.session_state.pop("demo-file-error", None):
+        st.error(error)
     text = st.text_area(
         "Текст для разметки",
-        value=examples[selected],
-        key=f"demo-text:{name}:{selected}",
+        key=text_key,
         max_chars=MAX_INPUT_CHARS,
-        height=96 if len(examples[selected]) < 200 else 280,
+        height=96 if len(st.session_state[text_key]) < 200 else 280,
         placeholder="Вставьте свой текст на русском или английском. Абзацы сохраняются.",
     )
     identity = (task, selected, text)
@@ -995,16 +1584,42 @@ def demo_page() -> None:
             st.warning("Введите текст для разметки.")
             return
         suggestion = None
+        alternatives: list[str] = []
         model = None
         seconds = None
         try:
             client = OpenAIChatClient()
             started = time.monotonic()
             with st.spinner("Модель читает текст… На CPU это занимает несколько секунд."):
-                suggestion = predict_label(config, text, client)
+                predicted = predict_suggestion(config, text, client)
+                suggestion, alternatives = predicted["label"], predicted["alternatives"]
             seconds = time.monotonic() - started
             model = client.model
+            stats = demo_stats()
+            stats["hints"] += 1
+            stats["seconds"].append(seconds)
+            LOG.info(
+                "Demo hint received",
+                extra={
+                    "event": "demo_hint",
+                    "task": config.task,
+                    "model": model,
+                    "seconds": round(seconds, 3),
+                    "text_chars": len(text),
+                    "labels": _hint_size(config, suggestion, alternatives),
+                },
+            )
         except (ValueError, TypeError, OSError, httpx.HTTPError) as exc:
+            demo_stats()["failed"] += 1
+            LOG.warning(
+                "Demo hint failed",
+                extra={
+                    "event": "demo_hint_failed",
+                    "task": config.task,
+                    "text_chars": len(text),
+                    "error": type(exc).__name__,
+                },
+            )
             st.error(
                 f"Модель не дала подсказку: {exc}. Проверьте статус модели на боковой панели "
                 "или разметьте текст вручную в шаге 3."
@@ -1015,6 +1630,7 @@ def demo_page() -> None:
             state = {
                 "input": identity,
                 "suggestion": suggestion,
+                "alternatives": alternatives,
                 "model": model,
                 "seconds": seconds,
                 "revision": revision,
@@ -1029,28 +1645,36 @@ def demo_page() -> None:
         if suggestion is None:
             st.markdown("Подсказки нет. Заполните разметку вручную или повторите запрос.")
         else:
-            _show_suggestion(config, text, suggestion)
+            _show_suggestion(config, text, suggestion, state.get("alternatives", []))
             st.caption(f"{state['model']} · ответ за {state.get('seconds') or 0:.1f} с")
 
     st.subheader("Шаг 3. Проверьте и исправьте", anchor=False)
     if "confirmed" not in state:
+        add_label_form(
+            config,
+            f"demo-label:{name}",
+            lambda caption, group: _add_demo_label(name, config, caption, group),
+        )
         if news:
-            choice = st.radio(
-                "Ваша метка",
-                config.labels,
-                index=config.labels.index(suggestion["label"]) if suggestion is not None else None,
-                format_func=label_caption,
-                key=f"demo-choice:{state['revision']}",
+            choice = topic_choice(
+                config,
+                suggested_topics(
+                    {"label": suggestion, "alternatives": state.get("alternatives", [])}
+                    if suggestion is not None
+                    else None
+                ),
+                f"demo-choice:{state['revision']}",
+                current=suggestion["label"] if suggestion is not None else None,
             )
         else:
-            _show_ner_help(config.labels)
+            _show_ner_help(config, [e["label"] for e in (suggestion or {}).get("entities", [])])
             edited = _ner_editor(
                 config, text, suggestion or {}, f"demo-entities:{state['revision']}"
             )
             try:
                 preview = validate_label(config, text, editor_payload(edited, text))
                 st.caption("Так разметка будет выглядеть после подтверждения:")
-                annotated_text(*preview_parts(text, preview["entities"], config.labels))
+                annotated_text(*preview_parts(text, preview["entities"], config))
             except (ValueError, TypeError, KeyError) as exc:
                 st.warning(str(exc))
         if st.button("Подтвердить разметку", type="primary"):
@@ -1063,6 +1687,20 @@ def demo_page() -> None:
             except (ValueError, TypeError, KeyError) as exc:
                 st.error(f"Проверьте разметку: {exc}")
                 return
+            if suggestion is None:
+                outcome = "manual"
+            else:
+                outcome = "accepted" if suggestion == state["confirmed"] else "corrected"
+            demo_stats()[outcome] += 1
+            LOG.info(
+                "Demo annotation confirmed",
+                extra={
+                    "event": "demo_confirmed",
+                    "task": config.task,
+                    "outcome": outcome,
+                    "text_chars": len(text),
+                },
+            )
             st.rerun()
         return
 
@@ -1074,7 +1712,12 @@ def demo_page() -> None:
         "task": config.task,
         "model": state["model"],
         "suggestion": suggestion,
+        "alternatives": state.get("alternatives", []),
         "label": final,
+        "label_names": {
+            label: short_caption(label, config)
+            for label in ([final["label"]] if news else [e["label"] for e in final["entities"]])
+        },
         "accepted_without_changes": suggestion == final,
     }
     if not news and final["entities"]:
@@ -1083,7 +1726,7 @@ def demo_page() -> None:
                 [
                     {
                         FRAGMENT: text[e["start"] : e["end"]],
-                        TYPE: label_caption(e["label"]),
+                        TYPE: label_caption(e["label"], config),
                         "Позиция": f"{e['start']}–{e['end']}",
                     }
                     for e in final["entities"]
@@ -1146,7 +1789,7 @@ def sidebar(has_projects: bool) -> str:
             ok, message = model_status(settings.base_url, settings.model)
             (st.success if ok else st.error)(f"**{settings.model}**  \n{message}")
             st.caption(f"API: {settings.base_url}")
-        with st.expander("Как пользоваться", expanded=not has_projects):
+        with st.expander("Как пользоваться", expanded=True):
             st.markdown(
                 "1. **Быстрое демо** — проверьте один текст и посмотрите, как модель помогает.\n"
                 "2. **Разметка** — войдите под своим именем и размечайте очередь проекта. "
@@ -1196,27 +1839,25 @@ def main() -> None:
         demo_page()
         return
     st.title(page, anchor=False)
-    st.caption(PAGES[page])
+    if PAGES[page]:
+        st.caption(PAGES[page])
+    if page in PAGE_GUIDES:
+        st.info(PAGE_GUIDES[page])
     config = None
     if projects:
-        names = {row["project_id"]: row["name"] for row in projects}
-        ids = list(names)
-        index = ids.index("news-cpu") if "news-cpu" in names else 0
-        selected: str = st.selectbox(
-            "Проект", ids, index=index, format_func=lambda pid: names[pid], key="project_selector"
-        )
-        config = store.get_project(selected)
-        if config.demo:
-            if config.project_id == "demo-news20":
-                st.caption(
-                    "Подсказки сохранены из прогона Qwen. Ответы разметчиков подготовлены для показа согласия и арбитража. Время их работы не измерялось."
-                )
-            elif config.project_id in {"demo-classification", "demo-ner"}:
-                st.caption(
-                    "Подсказки, ответы demo-A и demo-B и время разметки — учебные примеры для показа статистики и арбитража."
-                )
+        selected = project_selector(store, projects, page)
+        config = store.get_project(selected) if selected else None
+    if config is not None and config.demo:
+        if config.project_id in {"demo-news20", "demo-news20-topics"}:
+            st.caption(
+                "Подсказки сохранены из прогона Qwen. Ответы разметчиков подготовлены для показа согласия и арбитража. Время их работы не измерялось."
+            )
+        elif config.project_id in {"demo-classification", "demo-ner-types"}:
+            st.caption(
+                "Подсказки, ответы demo-A и demo-B и время разметки — учебные примеры для показа статистики и арбитража."
+            )
     username = st.session_state.get("username")
-    if page in {"Разметка", "Разногласия"}:
+    if page == "Разметка":
         username = _login(store)
     if notice := st.session_state.pop("notice", None):
         st.success(notice)
@@ -1229,16 +1870,16 @@ def main() -> None:
         projects_page(store, config)
         return
     if config is None:
-        st.info("Создайте проект в разделе «Проекты и данные», чтобы начать работу.")
+        if not projects:  # Otherwise the task switch has already said what is missing.
+            st.info("Создайте проект в разделе «Проекты и данные», чтобы начать работу.")
         return
-    if page in {"Разметка", "Разногласия"} and username is None:
+    if page == "Разметка" and username is None:
         return
     try:
         if page == "Разметка":
             assert username is not None  # _login() returned a name or the page stopped above
             annotation_page(store, config, username)
         elif page == "Разногласия":
-            assert username is not None
             disagreements_page(store, config, username)
         elif page == "Статистика":
             stats_page(store, config)

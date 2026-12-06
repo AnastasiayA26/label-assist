@@ -11,8 +11,46 @@ from itertools import combinations
 from statistics import mean, median
 from typing import Any
 
+from .config import ProjectConfig
 from .db import Store
-from .exporters import tokens_and_tags
+from .exporters import to_groups, tokens_and_tags
+
+Observation = tuple[int, str, dict[str, Any], dict[str, Any]]
+
+
+def group_agreement(observations: list[Observation]) -> dict[str, Any]:
+    return agreement(
+        "ner", [(i, text, to_groups(a), to_groups(b)) for i, text, a, b in observations]
+    )
+
+
+def label_usage(
+    config: ProjectConfig, rows: list[tuple[str, dict[str, Any]]], custom: set[str]
+) -> list[dict[str, Any]]:
+    """How often each label was chosen, by source (human, model, adjudication), most used first."""
+    counts: dict[str, Counter[str]] = defaultdict(Counter)
+    for source, payload in rows:
+        labels = (
+            [payload["label"]]
+            if "label" in payload
+            else [entity["label"] for entity in payload["entities"]]
+        )
+        for label in labels:
+            counts[label][source] += 1
+    return [
+        {
+            "label": label,
+            "name": config.caption(label),
+            "human": by_source["human"],
+            "model": by_source["model"],
+            "adjudication": by_source["adjudication"],
+            "custom": label in custom,
+        }
+        for label, by_source in sorted(
+            counts.items(), key=lambda kv: (-kv[1]["human"] - kv[1]["adjudication"], kv[0])
+        )
+    ]
+
 
 LOG = logging.getLogger(__name__)
 
@@ -96,6 +134,13 @@ def build_report(store: Store, project_id: str) -> dict[str, Any]:
                 (project_id,),
             )
         ]
+        adjudications = [
+            json.loads(r[0])
+            for r in conn.execute(
+                "SELECT d.label_json FROM adjudication d JOIN item i ON i.id=d.item_id WHERE i.project_id=?",
+                (project_id,),
+            )
+        ]
     by_item: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for a in annotations:
         a["label"] = json.loads(a["label_json"])
@@ -123,6 +168,7 @@ def build_report(store: Store, project_id: str) -> dict[str, Any]:
         for c in ("with_hint", "without_hint")
     }
     shown = accepted = hint_group_without_hints = blind_group_with_hints = 0
+    suggested = suggestion_hits = 0
     for item in items:
         condition = str(item["condition"])
         group = groups[condition]
@@ -143,6 +189,13 @@ def build_report(store: Store, project_id: str) -> dict[str, Any]:
             accepted += int(human["hint_accepted"] == 1)
             hint_group_without_hints += int(condition == "with_hint" and not human["hint_shown"])
             blind_group_with_hints += int(condition == "without_hint" and bool(human["hint_shown"]))
+            if models and config.task == "classification":
+                offered = [
+                    models[0]["label"]["label"],
+                    *json.loads(models[0].get("alternatives_json") or "[]"),
+                ]
+                suggested += 1
+                suggestion_hits += int(human["label"]["label"] in offered)
             if models:
                 row = (item["id"], item["text"], human["label"], models[0]["label"])
                 model_pairs[human["annotator"]].append(row)
@@ -199,7 +252,30 @@ def build_report(store: Store, project_id: str) -> dict[str, Any]:
         "Built agreement report",
         extra={"event": "report_built", "project_id": project_id, "items": len(items)},
     )
+    usage_rows = [(a["source"], a["label"]) for a in annotations] + [
+        ("adjudication", label) for label in adjudications
+    ]
+    custom = {row["label"] for row in store.custom_labels(project_id)}
+    extra: dict[str, Any] = {}
+    if config.hierarchical:
+        warnings.append(
+            "Group-level metrics map GROUP.type labels to their group (ORG.company -> ORG): they show agreement on what is a name and its kind, separately from the detailed type."
+        )
+        extra["group_level"] = {
+            "human_human": group_agreement(pooled_humans),
+            "human_model": group_agreement(pooled_model),
+        }
+    if config.task == "classification":
+        extra["suggestion_hits"] = {
+            "annotations": suggested,
+            "hits": suggestion_hits,
+            "rate": suggestion_hits / suggested if suggested else None,
+            "definition": "Share of human labels equal to the model's main or alternative topic",
+        }
     return {
+        **extra,
+        "label_usage": label_usage(config, usage_rows, custom),
+        "custom_labels": store.custom_labels(project_id),
         "project_id": project_id,
         "task": config.task,
         "stats": store.stats(project_id),

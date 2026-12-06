@@ -1,10 +1,10 @@
-{"external_id": "ru-eval-ner-01", "text": "Ольга выступила в Казани.", "gold": {"entities": [{"start": 0, "end": 5, "label": "PER"}, {"start": 18, "end": 24, "label": "LOC"}]}}
-{"external_id": "ru-eval-ner-02", "text": "В Тулу приехал Андрей Соколов.", "gold": {"entities": [{"start": 2, "end": 6, "label": "LOC"}, {"start": 15, "end": 29, "label": "PER"}]}}
-{"external_id": "ru-eval-ner-03", "text": "Компания «Северный ветер» открыла офис в Омске.", "gold": {"entities": [{"start": 10, "end": 24, "label": "ORG"}, {"start": 41, "end": 46, "label": "LOC"}]}}
-{"external_id": "ru-eval-ner-04", "text": "Марина работает в компании «Ладога».", "gold": {"entities": [{"start": 0, "end": 6, "label": "PER"}, {"start": 28, "end": 34, "label": "ORG"}]}}
-{"external_id": "ru-eval-ner-05", "text": "Озеро Ладога замёрзло в январе.", "gold": {"entities": [{"start": 6, "end": 12, "label": "LOC"}]}}
+{"external_id": "ru-eval-ner-01", "text": "Ольга выступила в Казани.", "gold": {"entities": [{"start": 0, "end": 5, "label": "PER.other"}, {"start": 18, "end": 24, "label": "LOC.city"}]}}
+{"external_id": "ru-eval-ner-02", "text": "В Тулу приехал Андрей Соколов.", "gold": {"entities": [{"start": 2, "end": 6, "label": "LOC.city"}, {"start": 15, "end": 29, "label": "PER.other"}]}}
+{"external_id": "ru-eval-ner-03", "text": "Компания «Северный ветер» открыла офис в Омске.", "gold": {"entities": [{"start": 10, "end": 24, "label": "ORG.company"}, {"start": 41, "end": 46, "label": "LOC.city"}]}}
+{"external_id": "ru-eval-ner-04", "text": "Марина работает в компании «Ладога».", "gold": {"entities": [{"start": 0, "end": 6, "label": "PER.other"}, {"start": 28, "end": 34, "label": "ORG.company"}]}}
+{"external_id": "ru-eval-ner-05", "text": "Озеро Ладога замёрзло в январе.", "gold": {"entities": [{"start": 6, "end": 12, "label": "LOC.lake"}]}}
 {"external_id": "ru-eval-ner-06", "text": "Поезд прибыл по расписанию.", "gold": {"entities": []}}
-{"external_id": "ru-eval-ner-07", "text": "С докладом выступила Ирина Петрова.", "gold": {"entities": [{"start": 21, "end": 34, "label": "PER"}]}}
-{"external_id": "ru-eval-ner-08", "text": "Из Нижнего Новгорода автобус отправился в Уфу.", "gold": {"entities": [{"start": 3, "end": 20, "label": "LOC"}, {"start": 42, "end": 45, "label": "LOC"}]}}
-{"external_id": "ru-eval-ner-09", "text": "Театр «Маяк» пригласил Павла на репетицию.", "gold": {"entities": [{"start": 7, "end": 11, "label": "ORG"}, {"start": 23, "end": 28, "label": "PER"}]}}
+{"external_id": "ru-eval-ner-07", "text": "С докладом выступила Ирина Петрова.", "gold": {"entities": [{"start": 21, "end": 34, "label": "PER.other"}]}}
+{"external_id": "ru-eval-ner-08", "text": "Из Нижнего Новгорода автобус отправился в Уфу.", "gold": {"entities": [{"start": 3, "end": 20, "label": "LOC.city"}, {"start": 42, "end": 45, "label": "LOC.city"}]}}
+{"external_id": "ru-eval-ner-09", "text": "Театр «Маяк» пригласил Павла на репетицию.", "gold": {"entities": [{"start": 7, "end": 11, "label": "ORG.cultural_org"}, {"start": 23, "end": 28, "label": "PER.other"}]}}
 {"external_id": "ru-eval-ner-10", "text": "После обеда в зале выключили свет.", "gold": {"entities": []}}

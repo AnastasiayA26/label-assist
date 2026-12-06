@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
@@ -34,6 +35,61 @@ class ProjectConfig(BaseModel):
     model_context: int = Field(default=4096, ge=512, le=8192)
     seed: int = 42
     demo: bool = False
+    # Human-readable captions; the label IDs stay stable in storage and exports.
+    label_names: dict[str, str] = Field(default_factory=dict)
+    # NER labels written GROUP.type (ORG.company) form a two-level schema; captions per group.
+    group_names: dict[str, str] = Field(default_factory=dict)
+    # Classification: how many ranked topics the model suggests (1 keeps the benchmark prompt).
+    suggestions: int = Field(default=1, ge=1, le=5)
+    # Annotators and arbitrators may add labels; they are stored per project in the database.
+    allow_custom_labels: bool = False
+
+    @property
+    def hierarchical(self) -> bool:
+        # Legacy flat schemas may contain dots. Infer groups only from a consistent
+        # GROUP.type schema, or from the explicit group captions of a new schema.
+        return self.task == "ner" and (
+            bool(self.group_names) or all(_GROUPED_LABEL.fullmatch(label) for label in self.labels)
+        )
+
+    @property
+    def groups(self) -> list[str]:
+        """Top-level groups of a GROUP.type schema in first-seen order; empty for flat labels."""
+        if not self.hierarchical:
+            return []
+        return list(dict.fromkeys(label_group(label) or label for label in self.labels))
+
+    def caption(self, label: str) -> str:
+        return self.label_names.get(label, label)
+
+    def group_caption(self, group: str) -> str:
+        return self.group_names.get(group, group)
+
+    def new_label(self, name: str, group: str | None = None) -> tuple[str, str]:
+        """Validate an annotator's new label and return (label ID, caption)."""
+        caption = " ".join(str(name).split())
+        if not _CUSTOM_NAME.fullmatch(caption):
+            raise ValueError(
+                "Название метки: 2–60 символов — буквы, цифры, пробел, дефис, точка или «/»"
+            )
+        slug = caption.casefold().replace(" ", "_")
+        if self.task == "ner":
+            # Keep custom IDs from introducing hierarchy separators into a flat schema.
+            slug = slug.replace(".", "_")
+        if self.hierarchical:
+            if group not in self.groups:
+                raise ValueError(f"Выберите группу: {', '.join(self.groups)}")
+            label = f"{group}.{slug}"
+        else:
+            label = slug
+        taken = {existing.casefold() for existing in self.labels} | {
+            self.caption(existing).casefold() for existing in self.labels
+        }
+        if label.casefold() in taken or caption.casefold() in taken:
+            raise ValueError(f"Метка «{caption}» уже есть в проекте")
+        if self.task == "ner" and label == "O":
+            raise ValueError("O is reserved for the outside tag")
+        return label, caption
 
     def definition(self) -> dict[str, Any]:
         """Fields that define the annotation project with HTTP inference."""
@@ -70,6 +126,23 @@ class ProjectConfig(BaseModel):
             raise ValueError("model_file is required when model_backend is llama_cpp")
         return self
 
+    @model_validator(mode="after")
+    def check_label_schema(self):
+        if unknown := set(self.label_names) - set(self.labels):
+            raise ValueError(f"label_names refers to unknown labels: {sorted(unknown)[:5]}")
+        if self.suggestions > 1 and self.task != "classification":
+            raise ValueError("suggestions > 1 is supported only for classification")
+        if self.hierarchical:
+            if bad := [label for label in self.labels if not _GROUPED_LABEL.fullmatch(label)]:
+                raise ValueError(
+                    f"Grouped NER labels must all look like GROUP.type (ORG.company): {bad[:5]}"
+                )
+            if unknown := set(self.group_names) - set(self.groups):
+                raise ValueError(f"group_names refers to unknown groups: {sorted(unknown)}")
+        elif self.group_names:
+            raise ValueError("group_names needs NER labels written as GROUP.type")
+        return self
+
     @field_validator("labels")
     @classmethod
     def check_labels(cls, labels: list[str], info: ValidationInfo) -> list[str]:
@@ -80,6 +153,16 @@ class ProjectConfig(BaseModel):
         if info.data.get("task") == "ner" and "O" in labels:
             raise ValueError("O is reserved for the outside tag; use entity labels such as PER")
         return labels
+
+
+_GROUPED_LABEL = re.compile(r"[A-Z][A-Z0-9_]*\.[^\s.][^\s]*")
+_CUSTOM_NAME = re.compile(r"[\w][\w .\-/]{0,58}[\w.]", flags=re.UNICODE)
+
+
+def label_group(label: str) -> str | None:
+    """GROUP for a GROUP.type label (ORG.company -> ORG); None for a flat label."""
+    group, dot, _ = label.partition(".")
+    return group if dot else None
 
 
 class LLMSettings(BaseModel):

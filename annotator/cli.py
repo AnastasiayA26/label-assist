@@ -1,4 +1,4 @@
-"""Command line interface: label --db DB {init,import,export,report,prelabel}."""
+"""Command line interface: label --db DB {init,import,add-label,export,report,prelabel}."""
 
 from __future__ import annotations
 
@@ -36,6 +36,16 @@ def parser() -> argparse.ArgumentParser:
     exp.add_argument("output")
     exp.add_argument("--format", choices=["jsonl", "csv", "parquet", "conll"], default="jsonl")
     exp.add_argument("--policy", choices=["consensus", "all"], default="consensus")
+    exp.add_argument(
+        "--groups",
+        action="store_true",
+        help="Write only the group (PER, ORG, LOC, MISC) of detailed GROUP.type entity labels",
+    )
+    add = sub.add_parser("add-label", help="Add a label to a project that allows custom labels")
+    add.add_argument("project")
+    add.add_argument("name", help="Label caption, e.g. 'Футбольный клуб'")
+    add.add_argument("--group", help="Group of a GROUP.type NER schema: PER, ORG, LOC or MISC")
+    add.add_argument("--by", required=True, help="Name of the person adding the label")
     report = sub.add_parser("report", help="Report agreement and timing as JSON")
     report.add_argument("project")
     report.add_argument("--output", help="Optional JSON report file")
@@ -67,11 +77,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                     args.project, read_records(args.file), args.experiment
                 )
             }
+        elif args.command == "add-label":
+            label = store.add_label(args.project, args.name, args.by, args.group)
+            result = {"project_id": args.project, "label": label, "name": args.name}
         elif args.command == "export":
             from .exporters import export_data
 
             result = {
-                "exported": export_data(store, args.project, args.output, args.format, args.policy),
+                "exported": export_data(
+                    store, args.project, args.output, args.format, args.policy, args.groups
+                ),
                 "path": args.output,
             }
         elif args.command == "report":

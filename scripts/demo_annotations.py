@@ -12,10 +12,13 @@ import json
 import os
 import sys
 from contextlib import closing
+from pathlib import Path
 from typing import Any
 
-from annotator.config import ProjectConfig
+from annotator.config import ProjectConfig, load_project
 from annotator.db import Store
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _emit(text: str) -> None:
@@ -77,19 +80,22 @@ def fixtures():
         }
         for index, (text, expected, hint, a, b) in enumerate(zip(texts, gold, model, first, second))
     ]
+    types = load_project(ROOT / "project/ner.yaml")
     ner_config = ProjectConfig(
-        project_id="demo-ner",
-        name="Демонстрация — NER (тестовые ответы)",
+        project_id="demo-ner-types",
+        name="Демонстрация — NER, 100 типов (тестовые ответы)",
         task="ner",
-        labels=["PER", "ORG", "LOC"],
-        instruction="Демонстрационные тестовые ответы, не человеческий эксперимент. Выделите имена, организации и места.",
+        labels=types.labels,
+        label_names=types.label_names,
+        group_names=types.group_names,
+        instruction="Демонстрационные тестовые ответы, не человеческий эксперимент. Выделите имена и выберите подробный тип.",
         **common,
     )
     first_text = "Анна работает в Яндексе."
     second_text = "Иван живёт в Москве."
     third_text = "Сегодня идёт дождь."
-    full_first = _entities(first_text, ("Анна", "PER"), ("Яндексе", "ORG"))
-    full_second = _entities(second_text, ("Иван", "PER"), ("Москве", "LOC"))
+    full_first = _entities(first_text, ("Анна", "PER.other"), ("Яндексе", "ORG.company"))
+    full_second = _entities(second_text, ("Иван", "PER.other"), ("Москве", "LOC.city"))
     empty: dict[str, Any] = {"entities": []}
     ner = [
         {
@@ -98,13 +104,16 @@ def fixtures():
             "model": full_first,
             "answers": {
                 ANNOTATORS[0]: full_first,
-                ANNOTATORS[1]: _entities(first_text, ("Анна", "PER")),
+                # Same names, another detailed type: a disagreement only below the group level.
+                ANNOTATORS[1]: _entities(
+                    first_text, ("Анна", "PER.other"), ("Яндексе", "ORG.other")
+                ),
             },
         },
         {
             "text": second_text,
             "gold": full_second,
-            "model": _entities(second_text, ("Иван", "PER")),
+            "model": _entities(second_text, ("Иван", "PER.other")),
             "answers": {ANNOTATORS[0]: full_second, ANNOTATORS[1]: full_second},
         },
         {

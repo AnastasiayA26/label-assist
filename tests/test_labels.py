@@ -14,18 +14,18 @@ class LabelContractTests(unittest.TestCase):
 
     def test_allowed_topic(self):
         text = "Сборная России выиграла финал по хоккею."
-        self.assertEqual(validate_label(self.news, text, {"label": "Sports"}), {"label": "Sports"})
+        self.assertEqual(validate_label(self.news, text, {"label": "sport"}), {"label": "sport"})
 
     def test_rejects_unknown_topic_and_unexpected_fields(self):
-        for payload in [{"label": "Weather"}, {"label": "Sports", "score": 1.0}]:
+        for payload in [{"label": "Sports"}, {"label": "sport", "score": 1.0}]:
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 validate_label(self.news, "Матч закончился.", payload)
 
     def test_ner_sorts_unicode_spans_by_position(self):
         text = "Анна работает в Яндексе в Москве."
-        places = {"start": 26, "end": 32, "label": "LOC"}
-        name = {"start": 0, "end": 4, "label": "PER"}
-        company = {"start": 16, "end": 23, "label": "ORG"}
+        places = {"start": 26, "end": 32, "label": "LOC.city"}
+        name = {"start": 0, "end": 4, "label": "PER.other"}
+        company = {"start": 16, "end": 23, "label": "ORG.company"}
         result = validate_label(self.ner, text, {"entities": [places, name, company]})
         self.assertEqual(result["entities"], [name, company, places])
         self.assertEqual(
@@ -41,13 +41,14 @@ class LabelContractTests(unittest.TestCase):
     def test_rejects_invalid_offsets_types_and_boundaries(self):
         text = "Анна пришла."
         for start, end, kind in [
-            (-1, 4, "PER"),
-            (0, 0, "PER"),
-            (0, len(text) + 1, "PER"),
-            (True, 4, "PER"),
-            (0, 5, "PER"),
-            (4, 7, "PER"),
+            (-1, 4, "PER.other"),
+            (0, 0, "PER.other"),
+            (0, len(text) + 1, "PER.other"),
+            (True, 4, "PER.other"),
+            (0, 5, "PER.other"),
+            (4, 7, "PER.other"),
             (0, 4, "PERSON"),
+            (0, 4, "PER"),  # A group alone is not a detailed type.
         ]:
             with (
                 self.subTest(start=start, end=end, kind=kind),
@@ -62,8 +63,8 @@ class LabelContractTests(unittest.TestCase):
     def test_rejects_overlapping_entities(self):
         payload = {
             "entities": [
-                {"start": 0, "end": 4, "label": "PER"},
-                {"start": 1, "end": 4, "label": "ORG"},
+                {"start": 0, "end": 4, "label": "PER.other"},
+                {"start": 1, "end": 4, "label": "ORG.company"},
             ]
         }
         with self.assertRaisesRegex(ValueError, "Overlapping"):

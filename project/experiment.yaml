@@ -1,10 +1,69 @@
-project_id: news-experiment-cpu
-name: Эксперимент 100 с подсказками / 100 без
+# 20 news topics adapted from the IPTC Media Topics top level (https://iptc.org/standards/media-topics/).
+# Same schema as project/news.yaml, for the with/without-hint timing experiment.
+# The model ranks up to three topics per text; annotators see only those first and can pick
+# any other topic or add their own.
+project_id: news-experiment
+name: Эксперимент 100 с подсказками / 100 без · 20 тем
 task: classification
-labels: [World, Sports, Business, Sci/Tech]
+labels:
+- politics
+- international
+- conflict
+- crime_law
+- disaster
+- economy
+- business
+- labour
+- science
+- technology
+- health
+- education
+- environment
+- weather
+- sport
+- culture
+- media_entertainment
+- lifestyle
+- religion
+- society
+label_names:
+  politics: Политика и власть
+  international: Международные отношения
+  conflict: Войны, конфликты, теракты
+  crime_law: Преступность, суды, право
+  disaster: Катастрофы и происшествия
+  economy: Экономика и финансы
+  business: Бизнес и компании
+  labour: Работа и занятость
+  science: Наука
+  technology: Технологии и IT
+  health: Здоровье и медицина
+  education: Образование
+  environment: Экология и климат
+  weather: Погода
+  sport: Спорт
+  culture: Культура и искусство
+  media_entertainment: СМИ и шоу-бизнес
+  lifestyle: Досуг, туризм, образ жизни
+  religion: Религия
+  society: Общество и люди
+suggestions: 3
+allow_custom_labels: true
 instruction: >-
-  Выберите одну основную тему новости: World — мировые события и политика;
-  Sports — спорт; Business — экономика и бизнес; Sci/Tech — наука и технологии.
-model_instruction: Classify the main topic of the news. Return exactly one allowed label.
-prompt_version: news-cpu-v1
+  Выберите одну основную тему новости — о чём текст в первую очередь. Модель предлагает до трёх
+  подходящих тем; если ни одна не подходит, выберите другую из полного списка или добавьте свою.
+model_instruction: >-
+  Classify the main topic of the news. Topics: politics — government, elections, parties, laws
+  being passed; international — diplomacy and relations between countries; conflict — war,
+  armed conflict, terrorism, peace talks; crime_law — crime, police, courts, trials; disaster —
+  accidents, fires, earthquakes, emergencies; economy — macroeconomics, markets, central banks,
+  prices, budgets; business — companies, deals, earnings, products of firms; labour — jobs,
+  wages, strikes, unemployment; science — research and discoveries; technology — IT, gadgets,
+  internet, AI, space technology; health — medicine, diseases, healthcare; education — schools,
+  universities, students; environment — ecology, climate, nature protection; weather — weather
+  forecasts and weather events; sport — sports and competitions; culture — art, literature,
+  museums, theatre, music as art; media_entertainment — film, TV, celebrities, media; lifestyle —
+  travel, food, fashion, leisure; religion — faith and religious organisations; society —
+  social issues, communities, human-interest stories.
+prompt_version: news-topics-v1
 seed: 42

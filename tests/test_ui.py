@@ -1,6 +1,8 @@
 """UI regression checks with a real temporary SQLite database; no model downloads."""
 
 import json
+import logging
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -15,14 +17,18 @@ from annotator.config import ProjectConfig
 from annotator.db import Store
 from ui.app import (
     FRAGMENT,
+    MAX_UPLOAD_BYTES,
     OCCURRENCE,
     TASK_CLASSIFICATION,
     TASK_NER,
     TYPE,
+    annotator_name,
+    demo_text_from_file,
     editor_payload,
     entities_to_rows,
     fragment_occurrences,
     parse_import,
+    plural,
     preview_parts,
     timer_elapsed,
     timer_pause,
@@ -114,7 +120,10 @@ def test_ner_editor_round_trips_stored_spans(text):
 
 
 def test_ner_preview_escapes_html_and_preserves_outside_text():
-    parts = preview_parts("<b>A&B</b>", [{"start": 3, "end": 6, "label": "ORG"}], ["ORG"])
+    config = ProjectConfig(
+        project_id="p", name="P", task="ner", labels=["ORG"], instruction="Find organisations."
+    )
+    parts = preview_parts("<b>A&B</b>", [{"start": 3, "end": 6, "label": "ORG"}], config)
     rendered = get_annotated_html(*parts)
     assert "&lt;b&gt;" in rendered and "&lt;/b&gt;" in rendered
     assert "A&amp;B" in rendered
@@ -146,11 +155,17 @@ def select_page(at, page):
     assert not at.exception
 
 
+def open_project(at, task, project_id):
+    at.radio(key="task_selector").set_value(task).run()
+    at.selectbox(key="project_selector").set_value(project_id).run()
+    assert not at.exception
+
+
 def login(at, username):
     select_page(at, "Разметка")
-    next(element for element in at.main.text_input if element.label == "Имя аннотатора").set_value(
-        username
-    )
+    next(
+        element for element in at.main.text_input if element.label == "Ваше имя (логин)"
+    ).set_value(username)
     button(at, "Начать работу").click().run()
     assert not at.exception
 
@@ -242,11 +257,10 @@ def test_demo_project_identifies_hint_source(
         )
 
 
-def test_news20_comparison_reads_current_adjudication_from_sqlite(configured_db):
+@pytest.mark.parametrize("project_id", ["demo-news20", "demo-news20-topics"])
+def test_news20_comparison_reads_current_adjudication_from_sqlite(configured_db, project_id):
     store, template = configured_db
-    config = template.model_copy(
-        update={"project_id": "demo-news20", "name": "News 20", "demo": True}
-    )
+    config = template.model_copy(update={"project_id": project_id, "name": "News 20", "demo": True})
     store.init_project(config)
     store.import_items(
         config.project_id,
@@ -261,7 +275,7 @@ def test_news20_comparison_reads_current_adjudication_from_sqlite(configured_db)
     store.save_model(disputed["id"], {"label": "yes"}, "Qwen", "test")
     at = AppTest.from_file(str(APP), default_timeout=20).run()
     select_page(at, "Статистика")
-    at.selectbox(key="project_selector").set_value("demo-news20").run()
+    at.selectbox(key="project_selector").set_value(project_id).run()
 
     def displayed_labels():
         return at.dataframe[0].value.set_index("Источник")["Метка"].to_dict()
@@ -322,9 +336,7 @@ def test_ner_workspace_renders_and_can_submit_no_entities(configured_db):
     store.import_items(config.project_id, [{"text": "Nothing to label here."}])
     at = AppTest.from_file(str(APP), default_timeout=20).run()
     login(at, "anna")
-    next(element for element in at.selectbox if element.label == "Проект").set_value(
-        "ner-demo"
-    ).run()
+    open_project(at, "ner", "ner-demo")
     assert not at.exception
     button(at, "Сохранить и перейти дальше").click().run()
     assert not at.exception
@@ -350,7 +362,7 @@ def test_demo_starts_in_main_pane_and_exports_corrected_label(
 ):
     store, cfg = configured_db
     initial = store.stats(cfg.project_id)
-    model_api.mock(return_value=reply({"label": "World"}))
+    model_api.mock(return_value=reply({"labels": ["business", "technology", "economy"]}))
     downloads = {}
     original_download = st.download_button
 
@@ -371,20 +383,29 @@ def test_demo_starts_in_main_pane_and_exports_corrected_label(
     assert model_api.call_count == 1
     assert article in model_api.calls.last.request.content.decode()
     choice = next(e for e in at.main.radio if e.label == "Ваша метка")
-    assert choice.value == "World"
-    choice.set_value("Business")
+    # Only the model's three topics are offered first, best match preselected.
+    assert choice.options[:3] == [
+        "Бизнес и компании (лучшее совпадение)",
+        "Технологии и IT",
+        "Экономика и финансы",
+    ]
+    assert len(choice.options) == 4
+    assert choice.value == "business"
+    choice.set_value("economy")
     button(at, "Подтвердить разметку").click().run()
     assert not at.exception
     record = json.loads(downloads["Скачать JSONL"])
     assert record["text"] == article
-    assert record["label"] == {"label": "Business"}
+    assert record["label"] == {"label": "economy"}
+    assert record["alternatives"] == ["technology", "economy"]
+    assert record["label_names"] == {"economy": "Экономика и финансы"}
     assert model_api.call_count == 1
     assert [row["project_id"] for row in store.list_projects()] == [cfg.project_id]
     assert store.stats(cfg.project_id) == initial
 
 
 def test_demo_rejects_empty_text_and_recovers_after_service_failure(configured_db, model_api):
-    model_api.mock(side_effect=[httpx.Response(503), reply({"label": "Sports"})])
+    model_api.mock(side_effect=[httpx.Response(503), reply({"labels": ["sport"]})])
     at = AppTest.from_file(str(APP)).run()
     at.main.text_area[0].set_value("   ")
     button(at, "Получить подсказку").click().run()
@@ -397,23 +418,93 @@ def test_demo_rejects_empty_text_and_recovers_after_service_failure(configured_d
     assert at.error
     button(at, "Получить подсказку").click().run()
     assert not at.exception
-    assert next(e for e in at.main.radio if e.label == "Ваша метка").value == "Sports"
+    assert next(e for e in at.main.radio if e.label == "Ваша метка").value == "sport"
+
+
+def test_demo_logs_events_and_counts_session_metrics(configured_db, model_api):
+    model_api.mock(
+        side_effect=[
+            reply({"labels": ["business", "technology"]}),
+            httpx.Response(503),
+            reply({"labels": ["sport"]}),
+        ]
+    )
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler(logging.INFO)
+    handler.emit = records.append  # type: ignore[method-assign]
+    logger = logging.getLogger("ui.demo")
+    logger.addHandler(handler)
+    try:
+        at = AppTest.from_file(str(APP)).run()
+        at.main.text_area[0].set_value("A chip maker reported record sales.")
+        button(at, "Получить подсказку").click().run()
+        next(e for e in at.main.radio if e.label == "Ваша метка").set_value("technology")
+        button(at, "Подтвердить разметку").click().run()
+        at.main.text_area[0].set_value("Our team won the final.")
+        button(at, "Получить подсказку").click().run()  # The server fails once.
+        button(at, "Получить подсказку").click().run()
+        button(at, "Подтвердить разметку").click().run()
+    finally:
+        logger.removeHandler(handler)
+    assert not at.exception
+    assert [r.event for r in records] == [
+        "demo_hint", "demo_confirmed", "demo_hint_failed", "demo_hint", "demo_confirmed",
+    ]  # fmt: skip
+    assert [r.outcome for r in records if r.event == "demo_confirmed"] == ["corrected", "accepted"]
+    assert records[0].text_chars == 35 and records[0].labels == 2
+    # Only lengths are logged, never the text someone typed.
+    assert not any("chip" in json.dumps(r.__dict__, default=str) for r in records)
+    assert at.session_state["demo_stats"] == {
+        "hints": 2, "failed": 1, "seconds": at.session_state["demo_stats"]["seconds"],
+        "accepted": 1, "corrected": 1, "manual": 0,
+    }  # fmt: skip
+    shown = {m.label: m.value for m in at.main.metric}
+    assert shown["Подсказок получено"] == "2"
+    assert shown["Принято без изменений"] == "1"
+    assert shown["Исправлено"] == "1"
+
+
+def test_ner_demo_shows_types_only_after_the_hint(configured_db, model_api):
+    model_api.mock(
+        side_effect=[
+            reply({"entities": [{"text": "Калининград", "label": "LOC"}]}),
+            reply({"types": [{"entity": "Калининград", "type": "LOC.city"}]}),
+        ]
+    )
+    at = AppTest.from_file(str(APP)).run()
+    next(e for e in at.main.radio if e.label == "Задача").set_value(TASK_NER).run()
+
+    def legend_text() -> str:
+        return " ".join(e.value for e in at.main.markdown if "inline-flex" in e.value)
+
+    assert "Люди" not in legend_text() and "Город" not in legend_text()
+    assert not any(e.label.startswith("Все типы проекта") for e in at.main.expander)
+    at.main.text_area[0].set_value("Литва установит маршруты для проезда россиян в Калининград.")
+    button(at, "Получить подсказку").click().run()
+    assert not at.exception
+    # Only the type found in this text, not the four groups or all 102 types.
+    # The legend chip starts with the type name; the preview chip starts with «Калининград».
+    assert '#17212b">Город<span' in legend_text() and "Люди" not in legend_text()
+    assert any("Типов в этом тексте: 1" in e.value for e in at.main.caption)
+    full = next(e for e in at.main.expander if e.label.startswith("Все типы проекта"))
+    assert "(102)" in full.label
+    assert not any("Качество модели" in e.label for e in at.main.expander)
 
 
 def test_failed_retry_keeps_confirmed_demo_download(configured_db, model_api):
-    model_api.mock(side_effect=[reply({"label": "World"}), httpx.Response(503)])
+    model_api.mock(side_effect=[reply({"labels": ["politics", "business"]}), httpx.Response(503)])
     at = AppTest.from_file(str(APP)).run()
     button(at, "Получить подсказку").click().run()
-    next(e for e in at.radio if e.label == "Ваша метка").set_value("Business")
+    next(e for e in at.radio if e.label == "Ваша метка").set_value("business")
     button(at, "Подтвердить разметку").click().run()
     button(at, "Получить подсказку").click().run()
     assert not at.exception and at.error
     assert any(e.proto.label == "Скачать JSONL" for e in at.get("download_button"))
-    assert at.session_state["demo_result"]["confirmed"] == {"label": "Business"}
+    assert at.session_state["demo_result"]["confirmed"] == {"label": "business"}
 
 
 def test_demo_switches_to_ner_without_reusing_classification(configured_db, model_api):
-    model_api.mock(side_effect=[reply({"label": "World"}), reply({"entities": []})])
+    model_api.mock(side_effect=[reply({"labels": ["politics"]}), reply({"entities": []})])
     at = AppTest.from_file(str(APP)).run()
     button(at, "Получить подсказку").click().run()
     assert not at.exception
@@ -448,18 +539,26 @@ def test_demo_switches_to_editable_multiline_documents(configured_db, model_api,
     assert "\n\n" in longest["text"]
     edit = longest["text"] + "\n\nМоя заметка."
     at.text_area[0].set_value(edit).run()
-    payload = {"label": "Sports"} if task == TASK_CLASSIFICATION else {"entities": []}
-    model_api.mock(return_value=reply(payload))
+    payload = {"label": "sport"} if task == TASK_CLASSIFICATION else {"entities": []}
+    model_api.mock(
+        return_value=reply({"labels": ["sport"]} if task == TASK_CLASSIFICATION else payload)
+    )
     button(at, "Получить подсказку").click().run()
-    request = json.loads(model_api.calls.last.request.content)
-    sent = json.loads(request["messages"][1]["content"])
-    assert sent["text"] == edit and "gold" not in sent
+    sent = [
+        json.loads(json.loads(c.request.content)["messages"][1]["content"]) for c in model_api.calls
+    ]
+    assert not any("gold" in data for data in sent)
+    if task == TASK_CLASSIFICATION:
+        assert [data["text"] for data in sent] == [edit]
+    else:  # A long document is labelled in sentence-aligned parts.
+        assert len(sent) > 1 and all(data["text"] in edit for data in sent)
+        assert sent[-1]["text"].endswith("Моя заметка.")
     button(at, "Подтвердить разметку").click().run()
     assert at.session_state["demo_result"]["confirmed"] == payload
     next(e for e in at.selectbox if e.label == "Пример текста").set_value("Свой текст").run()
     assert at.text_area[0].value == ""
     assert "demo_result" not in at.session_state
-    assert not at.get("download_button")
+    assert not any(e.proto.label == "Скачать JSONL" for e in at.get("download_button"))
     assert not at.exception
 
 
@@ -489,3 +588,211 @@ def test_demo_manual_ner_after_invalid_suggestion(configured_db, model_api, monk
     record = json.loads(downloads["Скачать JSONL"])
     assert not at.exception and record["suggestion"] is None and record["model"] is None
     assert record["text"] == article["text"] and record["label"] == {"entities": [entity]}
+
+
+def test_annotation_offers_ranked_topics_other_topic_and_new_labels(configured_db):
+    store, _ = configured_db
+    from annotator.config import load_project
+
+    topics = load_project(APP.parents[1] / "project/news.yaml")
+    store.init_project(topics)
+    store.import_items(topics.project_id, [{"text": "Синоптики обещают снег."}])
+    item = store.pending_model_items(topics.project_id)[0]
+    store.save_model(item["id"], {"label": "environment"}, "qwen", "v1", alternatives=["society"])
+    at = AppTest.from_file(str(APP), default_timeout=20).run()
+    login(at, "anna")
+    at.selectbox(key="project_selector").set_value(topics.project_id).run()
+    assert not at.exception
+    assert any("Также подходят: Общество и люди" in e.value for e in at.markdown)
+    choice = next(e for e in at.radio if e.label == "Ваша метка")
+    assert len(choice.options) == 3  # Two suggestions and «Другая».
+    assert choice.value == "environment"
+    # A missing topic is added once and becomes available to everyone in the project.
+    next(e for e in at.text_input if e.label == "Название").set_value("Зимние виды отдыха")
+    button(at, "Добавить метку").click().run()
+    assert not at.exception
+    assert any("Зимние виды отдыха" in e.value for e in at.success)
+    assert "зимние_виды_отдыха" in store.get_project(topics.project_id).labels
+    next(e for e in at.radio if e.label == "Ваша метка").set_value("__other__")
+    other = next(e for e in at.selectbox if e.label == "Другая метка")
+    assert "зимние_виды_отдыха" in other.options or "Зимние виды отдыха" in other.options
+    other.set_value("weather")
+    button(at, "Сохранить и перейти дальше").click().run()
+    assert not at.exception
+    with closing(store.connect()) as conn:
+        saved = conn.execute(
+            "SELECT label_json, hint_accepted FROM annotation WHERE source='human'"
+        ).fetchone()
+    assert json.loads(saved[0]) == {"label": "weather"} and saved[1] == 0
+
+
+def test_statistics_and_export_for_detailed_entity_types(configured_db):
+    store, _ = configured_db
+    from annotator.config import load_project
+
+    types = load_project(APP.parents[1] / "project/ner.yaml")
+    store.init_project(types)
+    text = "Анна работает в Яндексе."
+    store.import_items(types.project_id, [{"text": text}])
+    for name, kind in [("anna", "ORG.company"), ("boris", "ORG.other")]:
+        item = store.claim_next(types.project_id, name)
+        answer = {"entities": [{"start": 16, "end": 23, "label": kind}]}
+        store.save_annotation(item["id"], name, answer, 3.0, False)
+    at = AppTest.from_file(str(APP), default_timeout=20).run()
+    select_page(at, "Статистика")
+    open_project(at, "ner", types.project_id)
+    assert not at.exception
+    metrics = {e.label: e.value for e in at.metric}
+    assert metrics["Span F1: человек / человек"] == "0.000"
+    assert metrics["Span F1 по группам: человек / человек"] == "1.000"
+    usage = next(e.value for e in at.dataframe if "Метка" in e.value.columns)
+    assert set(usage["Метка"]) == {"ORG · Компания", "ORG · Другая организация"}
+    select_page(at, "Разногласия")
+    select_page(at, "Экспорт")
+    assert any(e.label.startswith("Только группы") for e in at.checkbox)
+    assert not at.exception
+
+
+@pytest.mark.parametrize(("n", "word"), [(1, "тип"), (2, "типа"), (5, "типов"), (11, "типов"), (21, "тип"), (102, "типа"), (112, "типов")])  # fmt: skip
+def test_russian_plural(n, word):
+    assert plural(n, "тип", "типа", "типов") == word
+
+
+@pytest.mark.parametrize("raw", ["  anna ", "Анна К.", "demo-A", "boris_2"])
+def test_annotator_name_accepts_short_logins(raw):
+    assert annotator_name(raw) == " ".join(raw.split())
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ("литва обяза россиян установить", "не для текста"),
+        ("a", "не для текста"),
+        ("<script>", "не для текста"),
+        ("   ", "Введите имя"),
+        ("Model", "заняты"),
+    ],
+)
+def test_annotator_name_rejects_sentences_and_reserved_names(raw, message):
+    with pytest.raises(ValueError, match=message):
+        annotator_name(raw)
+
+
+def test_annotation_page_explains_where_texts_come_from(configured_db):
+    at = AppTest.from_file(str(APP), default_timeout=20).run()
+    select_page(at, "Разметка")
+    assert any("Тексты не вводятся вручную" in e.value for e in at.main.info)
+    field = next(e for e in at.main.text_input if e.label == "Ваше имя (логин)")
+    field.set_value("литва обяза россиян установить")
+    button(at, "Начать работу").click().run()
+    assert any("Быстром демо" in e.value for e in at.main.error)
+    assert "username" not in at.session_state
+
+
+def test_txt_file_is_one_text_named_after_the_file():
+    rows = parse_import("Первый абзац.\n\nВторой абзац.\n".encode(), "статья.txt")
+    assert rows == [{"text": "Первый абзац.\n\nВторой абзац.", "external_id": "статья.txt"}]
+    with pytest.raises(ValueError, match="пуст"):
+        parse_import(b"   \n", "empty.txt")
+
+
+def test_demo_reads_a_text_file_and_explains_problems():
+    assert demo_text_from_file("Текст новости.\n".encode(), "news.txt") == "Текст новости."
+    with pytest.raises(ValueError, match="UTF-8"):
+        demo_text_from_file("Текст".encode("cp1251"), "news.txt")
+    with pytest.raises(ValueError, match="символов"):
+        demo_text_from_file(("а" * 40000).encode(), "long.txt")
+
+
+def test_texts_can_be_added_from_the_annotation_page(configured_db):
+    store, cfg = configured_db
+    at = AppTest.from_file(str(APP), default_timeout=20).run()
+    login(at, "anna")
+    assert any("свободных заданий" in e.value for e in at.main.success)
+    box = next(e for e in at.main.text_area if e.label == "Вставьте текст")
+    box.set_value("Сборная выиграла финал.")
+    button(at, "Добавить в очередь").click().run()
+    assert not at.exception
+    assert store.stats(cfg.project_id)["items"] == 1
+    assert any("Добавлено текстов: 1" in e.value for e in at.main.success)
+    # The new text is served right away.
+    assert any(e.value == "Сборная выиграла финал." for e in at.main.text)
+    # The same text is not added twice.
+    next(e for e in at.main.text_area if e.label == "Вставьте текст").set_value(
+        "Сборная выиграла финал."
+    )
+    button(at, "Добавить в очередь").click().run()
+    assert store.stats(cfg.project_id)["items"] == 1
+    assert any("уже есть" in e.value for e in at.main.info)
+
+
+def test_disagreements_open_without_login_and_point_to_disputed_projects(configured_db):
+    store, config = configured_db
+    other = config.model_copy(update={"project_id": "disputed", "name": "Спорный проект"})
+    store.init_project(other)
+    store.import_items(other.project_id, [{"text": "a disputed example"}])
+    for name, label in [("anna", "yes"), ("boris", "no")]:
+        item = store.claim_next(other.project_id, name)
+        store.save_annotation(item["id"], name, {"label": label}, 2.0, False)
+    at = AppTest.from_file(str(APP), default_timeout=20).run()
+    select_page(at, "Разногласия")
+    assert not any(e.label == "Ваше имя (логин)" for e in at.main.text_input)
+    assert any("спорных текстов нет" in e.value for e in at.success)
+    selector = at.selectbox(key="project_selector")
+    assert "спорных: 1" in selector.format_func("disputed")
+    button(at, "Открыть «Спорный проект» — спорных: 1").click().run()
+    assert at.selectbox(key="project_selector").value == "disputed"
+    next(e for e in at.radio if e.label == "Итоговая метка").set_value("yes")
+    next(e for e in at.checkbox if e.label.startswith("Я проверил")).check()
+    button(at, "Сохранить решение арбитра").click().run()
+    assert any("имя" in e.value for e in at.error)  # The arbitrator must give a name.
+    next(e for e in at.main.text_input if e.label == "Имя арбитра").set_value("Ирина")
+    button(at, "Сохранить решение арбитра").click().run()
+    assert not at.exception
+    assert store.stats(other.project_id)["adjudicated_items"] == 1
+
+
+def test_upload_widget_limit_matches_the_app_limit():
+    import tomllib
+
+    config = tomllib.loads((APP.parents[1] / ".streamlit/config.toml").read_text())
+    assert config["server"]["maxUploadSize"] * 1024 * 1024 == MAX_UPLOAD_BYTES
+
+
+def test_team_pages_start_with_the_same_task_switch_as_the_demo(configured_db):
+    store, config = configured_db
+    ner = ProjectConfig(
+        project_id="ner-x", name="Имена X", task="ner", labels=["PER"], instruction="Find names."
+    )
+    store.init_project(ner)
+    at = AppTest.from_file(str(APP), default_timeout=20).run()
+    for page in ["Разметка", "Разногласия", "Статистика", "Экспорт", "Предразметка"]:
+        select_page(at, page)
+        switch = at.radio(key="task_selector")
+        assert switch.options == [TASK_CLASSIFICATION, TASK_NER]  # As in the demo.
+        assert switch.value == "classification"
+        projects = at.selectbox(key="project_selector")
+        assert (projects.value, len(projects.options)) == (config.project_id, 1)
+    open_project(at, "ner", "ner-x")
+    select_page(at, "Статистика")  # The choice stays when the page changes.
+    assert at.radio(key="task_selector").value == "ner"
+    assert at.selectbox(key="project_selector").value == "ner-x"
+
+
+def test_prelabel_page_counts_texts_waiting_for_a_hint(configured_db):
+    store, config = configured_db
+    store.import_items(config.project_id, [{"text": "first"}, {"text": "second"}])
+    total = 2
+    at = AppTest.from_file(str(APP), default_timeout=20).run()
+    select_page(at, "Предразметка")
+    metrics = {e.label: e.value for e in at.metric}
+    assert metrics == {
+        "Текстов в проекте": str(total),
+        "С подсказкой": "0",
+        "Ожидают подсказки": str(total),
+    }
+    for item in store.pending_model_items(config.project_id):
+        store.save_model(item["id"], {"label": "yes"}, "m", "v")
+    at.run()
+    assert {e.label: e.value for e in at.metric}["Ожидают подсказки"] == "0"
+    assert any("уже есть подсказки" in e.value for e in at.success)

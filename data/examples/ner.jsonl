@@ -1,4 +1,4 @@
-{"external_id": "authored-ner-0", "text": "Alice joined Google in London.", "gold": {"entities": [{"start": 0, "end": 5, "label": "PER"}, {"start": 13, "end": 19, "label": "ORG"}, {"start": 23, "end": 29, "label": "LOC"}]}}
-{"external_id": "authored-ner-1", "text": "Мария приехала в Москву.", "gold": {"entities": [{"start": 0, "end": 5, "label": "PER"}, {"start": 17, "end": 23, "label": "LOC"}]}}
+{"external_id": "authored-ner-0", "text": "Alice joined Google in London.", "gold": {"entities": [{"start": 0, "end": 5, "label": "PER.businessperson"}, {"start": 13, "end": 19, "label": "ORG.company"}, {"start": 23, "end": 29, "label": "LOC.city"}]}}
+{"external_id": "authored-ner-1", "text": "Мария приехала в Москву.", "gold": {"entities": [{"start": 0, "end": 5, "label": "PER.other"}, {"start": 17, "end": 23, "label": "LOC.city"}]}}
 {"external_id": "authored-ner-2", "text": "The meeting starts tomorrow.", "gold": {"entities": []}}
-{"external_id": "authored-ner-3", "text": "OpenAI has an office in San Francisco.", "gold": {"entities": [{"start": 0, "end": 6, "label": "ORG"}, {"start": 24, "end": 37, "label": "LOC"}]}}
+{"external_id": "authored-ner-3", "text": "OpenAI has an office in San Francisco.", "gold": {"entities": [{"start": 0, "end": 6, "label": "ORG.company"}, {"start": 24, "end": 37, "label": "LOC.city"}]}}

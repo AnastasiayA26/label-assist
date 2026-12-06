@@ -103,8 +103,14 @@ def test_prediction_validates_and_reuses_cache(
         return_value=_chat_response('{"label":"Sports"}')
     )
     client = worker.OpenAIChatClient()
-    assert worker._predict(store, config, "A team wins.", client, 0) == ({"label": "Sports"}, False)
-    assert worker._predict(store, config, "A team wins.", client, 0) == ({"label": "Sports"}, True)
+    assert worker._predict(store, config, "A team wins.", client, 0) == (
+        {"label": {"label": "Sports"}, "alternatives": []},
+        False,
+    )
+    assert worker._predict(store, config, "A team wins.", client, 0) == (
+        {"label": {"label": "Sports"}, "alternatives": []},
+        True,
+    )
     assert route.call_count == 1
     sent_payload = json.loads(route.calls[0].request.content.decode("utf-8"))
     assert sent_payload["model"] == "qwen2.5:1.5b"
@@ -120,8 +126,11 @@ def test_invalid_cache_does_not_bypass_validation(
     )
     client = worker.OpenAIChatClient()
     key = worker.cache_key(config, "A team wins.", client.settings)
-    store.cache_put(key, {"label": "INVALID"})
-    assert worker._predict(store, config, "A team wins.", client, 0) == ({"label": "Sports"}, False)
+    store.cache_put(key, {"label": {"label": "INVALID"}, "alternatives": []})
+    assert worker._predict(store, config, "A team wins.", client, 0) == (
+        {"label": {"label": "Sports"}, "alternatives": []},
+        False,
+    )
 
 
 @respx.mock
@@ -230,7 +239,7 @@ def test_ner_prediction_via_http(store: Store, llm_env: None) -> None:
         return_value=_chat_response('{"entities": [{"text": "Ann", "label": "PER"}]}')
     )
     client = worker.OpenAIChatClient()
-    assert worker._predict(store, cfg, "Ann arrived.", client, 0)[0] == {
+    assert worker._predict(store, cfg, "Ann arrived.", client, 0)[0]["label"] == {
         "entities": [{"start": 0, "end": 3, "label": "PER"}]
     }
 

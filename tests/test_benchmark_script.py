@@ -78,10 +78,10 @@ def test_topic_benchmark_resumes_and_scores_accuracy_by_language(tmp_path, llm_e
     from scripts.benchmark_topics import main as topics_main
 
     rows = [
-        {"external_id": "en-1", "lang": "en", "split": "test", "text": "Stocks fell.",
-         "gold": {"label": "Business"}},
+        {"external_id": "en-1", "lang": "en", "split": "test", "text": "Parliament passed the law.",
+         "gold": {"label": "politics"}},
         {"external_id": "ru-1", "lang": "ru", "split": "test", "text": "«Зенит» выиграл матч.",
-         "gold": {"label": "Sports"}},
+         "gold": {"label": "sports"}},
     ]  # fmt: skip
     cases = tmp_path / "cases.jsonl"
     cases.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), "utf-8")
@@ -92,9 +92,9 @@ def test_topic_benchmark_resumes_and_scores_accuracy_by_language(tmp_path, llm_e
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     respx.post("http://llm.test/v1/chat/completions").mock(
-        side_effect=[label("World"), label("Sports")]
+        side_effect=[label("health"), label("sports")]
     )
-    args = [str(cases), "--project", "project/news.yaml", "--output", str(output)]
+    args = [str(cases), "--output", str(output)]  # Default project: SIB-200 topics.
     assert topics_main([*args, "--max-texts", "1"]) == 3
     assert topics_main(args) == 0
     summary = json.loads(output.read_text("utf-8"))["summary"]
@@ -222,3 +222,92 @@ def test_rescore_against_human_consensus_keeps_original_report(tmp_path) -> None
     assert checked["gold_source"] == str(consensus)
     assert checked["summary"]["ru"]["all"]["n"] == 1
     assert checked["summary"]["ru"]["all"]["f1"] == 1.0
+
+
+@respx.mock
+def test_topic_benchmark_maps_gold_labels_and_scores_top_k(tmp_path, llm_env: None) -> None:
+    from scripts.benchmark_topics import main as topics_main
+
+    rows = [
+        {"external_id": "en-1", "lang": "en", "text": "A new chip.", "gold": {"label": "science/technology"}},
+        {"external_id": "en-2", "lang": "en", "text": "A cup final.", "gold": {"label": "sports"}},
+        {"external_id": "en-3", "lang": "en", "text": "The Nile.", "gold": {"label": "geography"}},
+    ]  # fmt: skip
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text("\n".join(json.dumps(r) for r in rows), "utf-8")
+    gold_map = tmp_path / "map.yaml"
+    gold_map.write_text("science/technology: [science, technology]\nsports: [sport]\n", "utf-8")
+    route = respx.post("http://llm.test/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(c)}}]})
+            for c in ({"labels": ["technology", "business"]}, {"labels": ["culture", "sport"]})
+        ]
+    )
+    output = tmp_path / "out.json"
+    args = [str(cases), "--project", "project/news.yaml", "--gold-map", str(gold_map)]
+    assert topics_main([*args, "--output", str(output)]) == 0
+    assert route.call_count == 2  # «geography» has no counterpart and is skipped.
+    summary = json.loads(output.read_text("utf-8"))["summary"]["en"]["all"]
+    assert summary["top1_accuracy"] == 0.5 and summary["topk_hit_rate"] == 1.0
+    assert summary["mean_suggestions"] == 2.0
+    report = json.loads(output.read_text("utf-8"))["summary"]["en"]
+    assert report["by_predicted_topic"] == {
+        "culture": {"n": 1, "correct": 0, "precision": 0.0, "covered": False},
+        "technology": {"n": 1, "correct": 1, "precision": 1.0, "covered": True},
+    }
+    assert report["by_gold_topic"]["sports"]["topk_hit_rate"] == 1.0
+    # Recount a saved report without the model, e.g. after adding a new measure.
+    saved = json.loads(output.read_text("utf-8"))
+    saved["summary"] = {}
+    output.write_text(json.dumps(saved), "utf-8")
+    assert topics_main(["--rescore", str(output)]) == 0
+    assert json.loads(output.read_text("utf-8"))["summary"]["en"]["all"]["top1_accuracy"] == 0.5
+    assert route.call_count == 2
+    bad_map = tmp_path / "bad.yaml"
+    bad_map.write_text("sports: [Sports]\n", "utf-8")
+    with pytest.raises(SystemExit):
+        topics_main([str(cases), "--project", "project/news.yaml", "--gold-map", str(bad_map),
+                     "--output", str(tmp_path / "x.json")])  # fmt: skip
+
+
+def test_ner_detailed_types_are_reduced_to_flat_gold_groups() -> None:
+    from scripts.benchmark_ner import score
+
+    flat = score(
+        [_case([(0, 4, "PER"), (10, 16, "ORG")], [(0, 4, "PER.artist"), (10, 16, "LOC.city")])]
+    )
+    assert (flat["tp"], flat["fp"], flat["fn"]) == (1, 1, 1)
+    assert "group_level" not in flat and "type_accuracy" not in flat
+
+
+def test_ner_detailed_gold_adds_group_level_and_type_accuracy() -> None:
+    from scripts.benchmark_ner import score
+
+    result = score(
+        [
+            _case(
+                [(0, 4, "PER.artist"), (10, 16, "ORG.company"), (20, 25, "LOC.city")],
+                [(0, 4, "PER.other"), (10, 16, "ORG.company"), (30, 35, "LOC.city")],
+            )
+        ]
+    )
+    assert result["tp"] == 1  # Only ORG.company matches exactly.
+    assert result["group_level"]["recall"] == pytest.approx(2 / 3)
+    assert result["type_accuracy"] == {"spans_with_right_edges": 2, "exact_type": 1, "rate": 0.5}
+
+
+def test_ner_reports_scores_for_each_label() -> None:
+    from scripts.benchmark_ner import by_label
+
+    result = by_label(
+        [_case([(0, 4, "PER"), (10, 16, "ORG")], [(0, 4, "PER.artist"), (10, 16, "LOC.city")])]
+    )
+    assert result["PER"] == {
+        "gold": 1,
+        "predicted": 1,
+        "tp": 1,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+    }
+    assert result["ORG"]["recall"] == 0.0 and result["LOC"]["precision"] == 0.0

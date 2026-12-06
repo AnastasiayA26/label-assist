@@ -50,6 +50,11 @@ CREATE TABLE IF NOT EXISTS adjudication (
     item_id INTEGER PRIMARY KEY REFERENCES item(id), arbitrator TEXT NOT NULL,
     label_json TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_label (
+    project_id TEXT NOT NULL REFERENCES project(project_id), label TEXT NOT NULL,
+    name TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY(project_id,label)
+);
 CREATE TABLE IF NOT EXISTS model_cache (
     cache_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, created_at TEXT NOT NULL
 );
@@ -75,6 +80,41 @@ def user_name(value: Any) -> str:
     return value
 
 
+def _project_config(conn: sqlite3.Connection, project_id: str) -> ProjectConfig:
+    row = conn.execute(
+        "SELECT config_json FROM project WHERE project_id=?", (project_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Unknown project: {project_id}")
+    config = ProjectConfig.model_validate_json(row[0])
+    added = conn.execute(
+        "SELECT label,name FROM project_label WHERE project_id=? ORDER BY rowid", (project_id,)
+    ).fetchall()
+    if not added:
+        return config
+    return ProjectConfig.model_validate(
+        {
+            **config.model_dump(),
+            "labels": [*config.labels, *(r[0] for r in added)],
+            "label_names": {**config.label_names, **{r[0]: r[1] for r in added}},
+        }
+    )
+
+
+def validate_alternatives(
+    config: ProjectConfig, label: dict[str, Any], alternatives: list[Any]
+) -> list[str]:
+    """Other ranked topics of a classification suggestion: known, distinct, not the main one."""
+    if not alternatives:
+        return []
+    if config.task != "classification":
+        raise ValueError("Alternatives are stored only for classification suggestions")
+    if not all(isinstance(a, str) and a in config.labels for a in alternatives):
+        raise ValueError("Alternatives must be labels of the project")
+    ranked = list(dict.fromkeys(a for a in alternatives if a != label.get("label")))
+    return ranked[: config.suggestions - 1]
+
+
 class Store:
     def __init__(self, path: str | Path) -> None:
         self.path = str(Path(path).expanduser().resolve())
@@ -82,6 +122,10 @@ class Store:
         with closing(self.connect()) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(annotation)")}
+            if "alternatives_json" not in columns:
+                # Older databases: ranked alternative topics of a model suggestion.
+                conn.execute("ALTER TABLE annotation ADD COLUMN alternatives_json TEXT")
 
     def connect(self) -> sqlite3.Connection:
         # URI support lets the demo loader ATTACH its immutable, read-only snapshot.
@@ -139,20 +183,51 @@ class Store:
         )
 
     def get_project(self, project_id: str) -> ProjectConfig:
+        """Project definition plus labels that annotators added during the work."""
         with closing(self.connect()) as conn:
-            row = conn.execute(
-                "SELECT config_json FROM project WHERE project_id=?", (project_id,)
-            ).fetchone()
-        if row is None:
-            raise ValueError(f"Unknown project: {project_id}")
-        return ProjectConfig.model_validate_json(row[0])
+            return _project_config(conn, project_id)
 
-    def list_projects(self) -> list[dict[str, str]]:
+    def add_label(self, project_id: str, name: str, author: str, group: str | None = None) -> str:
+        """Add an annotator's label to a project that allows it; return the new label ID."""
+        author = user_name(author)
+        with self.transaction() as conn:
+            config = _project_config(conn, project_id)
+            if not config.allow_custom_labels:
+                raise ValueError("В этом проекте нельзя добавлять свои метки")
+            label, caption = config.new_label(name, group)
+            conn.execute(
+                "INSERT INTO project_label VALUES(?,?,?,?,?)",
+                (project_id, label, caption, author, now()),
+            )
+        LOG.info(
+            "Added custom label",
+            extra={"event": "label_added", "project_id": project_id, "label": label},
+        )
+        return label
+
+    def custom_labels(self, project_id: str) -> list[dict[str, str]]:
+        with closing(self.connect()) as conn:
+            return [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT label,name,created_by,created_at FROM project_label WHERE project_id=? ORDER BY rowid",
+                    (project_id,),
+                )
+            ]
+
+    def list_projects(self) -> list[dict[str, Any]]:
         with closing(self.connect()) as conn:
             rows = conn.execute("SELECT config_json FROM project ORDER BY project_id").fetchall()
-        return [
-            {key: json.loads(row[0])[key] for key in ("project_id", "name", "task")} for row in rows
-        ]
+        projects = []
+        for row in rows:
+            config = json.loads(row[0])
+            projects.append(
+                {
+                    **{key: config[key] for key in ("project_id", "name", "task")},
+                    "demo": bool(config.get("demo", False)),
+                }
+            )
+        return projects
 
     def import_items(
         self, project_id: str, records: list[dict[str, Any]], experiment: bool = False
@@ -252,7 +327,7 @@ class Store:
     def get_hint(self, item_id: int) -> dict[str, Any] | None:
         with closing(self.connect()) as conn:
             row = conn.execute(
-                """SELECT a.label_json,a.model_id,a.prompt_version,a.uncertainty FROM annotation a
+                """SELECT a.label_json,a.model_id,a.prompt_version,a.uncertainty,a.alternatives_json FROM annotation a
                 JOIN item i ON i.id=a.item_id WHERE i.id=? AND a.source='model' AND i.condition='with_hint'""",
                 (item_id,),
             ).fetchone()
@@ -263,6 +338,7 @@ class Store:
             "model_id": row["model_id"],
             "prompt_version": row["prompt_version"],
             "uncertainty": row["uncertainty"],
+            "alternatives": json.loads(row["alternatives_json"] or "[]"),
         }
 
     def save_annotation(
@@ -295,11 +371,7 @@ class Store:
                 raise ValueError(
                     "No pending assignment owned by this annotator (or it is already completed)"
                 )
-            config = ProjectConfig.model_validate_json(
-                conn.execute(
-                    "SELECT config_json FROM project WHERE project_id=?", (item["project_id"],)
-                ).fetchone()[0]
-            )
+            config = _project_config(conn, item["project_id"])
             if duration_seconds is None and not config.demo:
                 raise ValueError("A measured duration is required for a human annotation")
             value = encode(validate_label(config, item["text"], label))
@@ -422,11 +494,7 @@ class Store:
             ).fetchall()
             if len(anns) != 2 or anns[0][0] == anns[1][0]:
                 raise ValueError("Adjudication requires exactly two disagreeing human annotations")
-            config = ProjectConfig.model_validate_json(
-                conn.execute(
-                    "SELECT config_json FROM project WHERE project_id=?", (item["project_id"],)
-                ).fetchone()[0]
-            )
+            config = _project_config(conn, item["project_id"])
             value = encode(validate_label(config, item["text"], label))
             if conn.execute("SELECT 1 FROM adjudication WHERE item_id=?", (item_id,)).fetchone():
                 raise ValueError("Item has already been adjudicated")
@@ -457,6 +525,7 @@ class Store:
         model_id: str,
         prompt_version: str,
         uncertainty: float = 0.0,
+        alternatives: list[str] | None = None,
     ) -> None:
         if (
             not isinstance(uncertainty, (int, float))
@@ -468,16 +537,21 @@ class Store:
             item = conn.execute("SELECT * FROM item WHERE id=?", (item_id,)).fetchone()
             if not item:
                 raise ValueError("Unknown item")
-            config = ProjectConfig.model_validate_json(
-                conn.execute(
-                    "SELECT config_json FROM project WHERE project_id=?", (item["project_id"],)
-                ).fetchone()[0]
-            )
+            config = _project_config(conn, item["project_id"])
             value = encode(validate_label(config, item["text"], label))
+            ranked = validate_alternatives(config, label, alternatives or [])
             conn.execute(
-                """INSERT OR IGNORE INTO annotation(item_id,annotator,label_json,source,created_at,model_id,prompt_version,uncertainty)
-                VALUES(?,'model',?,'model',?,?,?,?)""",
-                (item_id, value, now(), model_id, prompt_version, float(uncertainty)),
+                """INSERT OR IGNORE INTO annotation(item_id,annotator,label_json,source,created_at,model_id,prompt_version,uncertainty,alternatives_json)
+                VALUES(?,'model',?,'model',?,?,?,?,?)""",
+                (
+                    item_id,
+                    value,
+                    now(),
+                    model_id,
+                    prompt_version,
+                    float(uncertainty),
+                    encode(ranked) if ranked else None,
+                ),
             )
 
     def cache_get(self, key: str) -> dict[str, Any] | None:

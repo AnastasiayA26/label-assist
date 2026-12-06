@@ -1,0 +1,9 @@
+# Which of the 20 news topics (project/news.yaml) count as correct for each SIB-200 topic.
+# SIB-200 "geography" (rivers, climate zones, countries described as places) has no clear
+# counterpart among news rubrics, so those texts are not scored.
+entertainment: [media_entertainment, culture]
+health: [health]
+politics: [politics, international]
+science/technology: [science, technology]
+sports: [sport]
+travel: [lifestyle]

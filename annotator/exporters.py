@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from .config import ProjectConfig, label_group
 from .db import Store
 
 LOG = logging.getLogger(__name__)
@@ -51,7 +52,30 @@ def tokens_and_tags(
     return tokens
 
 
-def export_rows(store: Store, project_id: str, policy: str = "consensus") -> list[dict[str, Any]]:
+def to_groups(payload: dict[str, Any]) -> dict[str, Any]:
+    """NER payload with GROUP.type labels replaced by their group (ORG.company -> ORG)."""
+    return {
+        "entities": [
+            {**e, "label": label_group(e["label"]) or e["label"]} for e in payload["entities"]
+        ]
+    }
+
+
+def _labelled(config: ProjectConfig, payload: dict[str, Any], groups: bool) -> dict[str, Any]:
+    """Export fields of one stored label: the label and the captions of the labels it uses."""
+    if groups and config.hierarchical:
+        payload = to_groups(payload)
+        names = config.group_names
+    else:
+        names = config.label_names
+    used = [payload["label"]] if "label" in payload else [e["label"] for e in payload["entities"]]
+    return {"label": payload, "label_names": {label: names.get(label, label) for label in used}}
+
+
+def export_rows(
+    store: Store, project_id: str, policy: str = "consensus", groups: bool = False
+) -> list[dict[str, Any]]:
+    """Exported records; groups=True writes only the group (ORG) of GROUP.type labels."""
     config = store.get_project(project_id)
     if policy not in {"consensus", "all"}:
         raise ValueError("Export policy must be consensus or all")
@@ -76,10 +100,12 @@ def export_rows(store: Store, project_id: str, policy: str = "consensus") -> lis
             }
             if policy == "all":
                 for a in annotations:
+                    alternatives = json.loads(a["alternatives_json"] or "[]")
                     result.append(
                         {
                             **base,
-                            "label": json.loads(a["label_json"]),
+                            **_labelled(config, json.loads(a["label_json"]), groups),
+                            **({"alternatives": alternatives} if alternatives else {}),
                             "source": a["source"],
                             "annotator": a["annotator"],
                             "created_at": a["created_at"],
@@ -96,7 +122,7 @@ def export_rows(store: Store, project_id: str, policy: str = "consensus") -> lis
                     result.append(
                         {
                             **base,
-                            "label": json.loads(adjudication["label_json"]),
+                            **_labelled(config, json.loads(adjudication["label_json"]), groups),
                             "source": "adjudication",
                             "annotator": adjudication["arbitrator"],
                             "created_at": adjudication["created_at"],
@@ -106,7 +132,7 @@ def export_rows(store: Store, project_id: str, policy: str = "consensus") -> lis
                 result.append(
                     {
                         **base,
-                        "label": json.loads(adjudication["label_json"]),
+                        **_labelled(config, json.loads(adjudication["label_json"]), groups),
                         "source": "adjudication",
                         "annotator": adjudication["arbitrator"],
                     }
@@ -117,7 +143,7 @@ def export_rows(store: Store, project_id: str, policy: str = "consensus") -> lis
                     result.append(
                         {
                             **base,
-                            "label": json.loads(humans[0]["label_json"]),
+                            **_labelled(config, json.loads(humans[0]["label_json"]), groups),
                             "source": "consensus",
                             "annotator": [a["annotator"] for a in humans],
                         }
@@ -131,13 +157,14 @@ def export_data(
     path: str | Path,
     format: str = "jsonl",
     policy: str = "consensus",
+    groups: bool = False,
 ) -> int:
     config = store.get_project(project_id)
     if format not in {"jsonl", "csv", "parquet", "conll"}:
         raise ValueError("Supported export formats: jsonl, csv, parquet, conll")
     if format == "conll" and config.task != "ner":
         raise ValueError("CoNLL export is available only for NER projects")
-    rows = export_rows(store, project_id, policy)
+    rows = export_rows(store, project_id, policy, groups)
     dest = Path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if format == "jsonl":
@@ -189,6 +216,7 @@ def export_data(
             "project_id": project_id,
             "format": format,
             "policy": policy,
+            "groups": groups,
             "count": len(rows),
         },
     )
