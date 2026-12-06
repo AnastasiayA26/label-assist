@@ -1,0 +1,10 @@
+project_id: news-experiment-cpu
+name: Эксперимент 100 с подсказками / 100 без
+task: classification
+labels: [World, Sports, Business, Sci/Tech]
+instruction: >-
+  Выберите одну основную тему новости: World — мировые события и политика;
+  Sports — спорт; Business — экономика и бизнес; Sci/Tech — наука и технологии.
+model_instruction: Classify the main topic of the news. Return exactly one allowed label.
+prompt_version: news-cpu-v1
+seed: 42

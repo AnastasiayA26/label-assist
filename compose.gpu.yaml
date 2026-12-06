@@ -1,0 +1,5 @@
+# NVIDIA GPU for Ollama (needs NVIDIA Container Toolkit):
+#   docker compose -f docker-compose.yml -f compose.gpu.yaml up --build
+services:
+  ollama:
+    gpus: all

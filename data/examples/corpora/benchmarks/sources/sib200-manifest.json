@@ -1,0 +1,56 @@
+{
+  "dataset": "SIB-200",
+  "revision": "efad32e0fc601cfbfdf5ca80672f29697f6f401f",
+  "seed": 42,
+  "pool": 1004,
+  "pairs": 500,
+  "split_counts": {
+    "test": 111,
+    "dev": 50,
+    "train": 339
+  },
+  "labels": {
+    "science/technology": 125,
+    "geography": 41,
+    "politics": 73,
+    "travel": 100,
+    "entertainment": 46,
+    "sports": 60,
+    "health": 55
+  },
+  "cutoffs_inclusive": [
+    16.0,
+    20.0,
+    24.0
+  ],
+  "bounds_by_group": {
+    "Q1": [
+      7.5,
+      16.0
+    ],
+    "Q2": [
+      16.5,
+      20.0
+    ],
+    "Q3": [
+      20.5,
+      24.0
+    ],
+    "Q4": [
+      24.5,
+      47.5
+    ]
+  },
+  "length": "Mean of English and Russian counts of whitespace-separated words per aligned pair",
+  "sha256": "1e719c0010d601b0bf0ab438a2d02cdee3bbf292aff58c4ee2f82b11304897cc",
+  "source_sha256": {
+    "data/annotated/eng_Latn/test.tsv": "fd7012f846f5a8caead1e7419023d64a28351893f3d9c7ebcde4c5481ca5d326",
+    "data/annotated/rus_Cyrl/test.tsv": "9e08f02d142687110b580bf75e28ce643289939582190eb986c948f47c35fee7",
+    "data/annotated/eng_Latn/dev.tsv": "48fe23ed3c66e6978c6cdeff3f661ab9ea6451001d967e23d94796b009777181",
+    "data/annotated/rus_Cyrl/dev.tsv": "92a09f8bad4742f6c7b2a314535ce3e0e2f035726d5dcfa09ca645518302dca3",
+    "data/annotated/eng_Latn/train.tsv": "056c2989673d0724cb27edb0d9ee5c6305b2548c17f9fd8f2092f40c98ac0156",
+    "data/annotated/rus_Cyrl/train.tsv": "2c5d092fcd73df8b9bf62d93d5acb9e41482fd827b99a9b24273861054ec033e"
+  },
+  "source": "https://github.com/dadelani/sib-200",
+  "paper": "https://aclanthology.org/2024.eacl-long.14/"
+}

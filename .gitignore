@@ -1,8 +1,27 @@
 .venv/
 __pycache__/
-*.egg-info/
-build/
-dist/
-.DS_Store
 .pytest_cache/
+# Only the shared examples belong in version control. Experiment outputs
+# (data/metrics/: model answers, scores, checkpoints) stay local; README lists the
+# results and the commands that reproduce them from the original datasets.
+/data/*
+!/data/examples/
+# Restore the full benchmark queues on demand. Keep their configs and attribution.
+/data/examples/corpora/benchmarks/sib200.jsonl
+/data/examples/corpora/benchmarks/wikineural.jsonl
+artifacts/
 *.sqlite3*
+!/data/examples/news20/news20.sqlite3
+*.log
+*.tar.gz
+.coverage*
+.ruff_cache/
+.mypy_cache/
+.DS_Store
+._*
+
+*.egg-info/
+
+.env
+.env.*
+!.env.example

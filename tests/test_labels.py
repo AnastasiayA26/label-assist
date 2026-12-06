@@ -3,7 +3,6 @@ from pathlib import Path
 
 from annotator.config import load_project, validate_label
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -15,9 +14,7 @@ class LabelContractTests(unittest.TestCase):
 
     def test_allowed_topic(self):
         text = "Сборная России выиграла финал по хоккею."
-        self.assertEqual(
-            validate_label(self.news, text, {"label": "Sports"}), {"label": "Sports"}
-        )
+        self.assertEqual(validate_label(self.news, text, {"label": "Sports"}), {"label": "Sports"})
 
     def test_rejects_unknown_topic_and_unexpected_fields(self):
         for payload in [{"label": "Weather"}, {"label": "Sports", "score": 1.0}]:

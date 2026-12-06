@@ -1,0 +1,63 @@
+# Full local demo on CPU with one command:  docker compose up --build
+# Then open http://127.0.0.1:8501 (APP_PORT changes the port).
+#
+# Services: ollama (OpenAI-compatible model server) -> model-init (pulls the model once
+# into a named volume) -> app (Streamlit + SQLite). Another model server, e.g. a cloud API
+# or vLLM in Colab, needs no code change:
+#   OPENAI_BASE_URL=https://host/v1 OPENAI_MODEL=model-id OPENAI_API_KEY=... \
+#     docker compose up --build --no-deps app
+# NVIDIA GPU for Ollama: docker compose -f docker-compose.yml -f compose.gpu.yaml up --build
+name: labelassist-local
+
+services:
+  app:
+    image: ${APP_IMAGE:-llm-annotation-lab:latest}
+    build: .
+    ports:
+      - "127.0.0.1:${APP_PORT:-8501}:8501"
+    environment:
+      LABEL_DB: /data/annotations.sqlite3
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-http://ollama:11434/v1}
+      OPENAI_MODEL: ${OPENAI_MODEL:-qwen2.5:1.5b}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-local}
+      LLM_JSON_MODE: ${LLM_JSON_MODE:-1}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-1024}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      model-init:
+        condition: service_completed_successfully
+    cpus: 2
+    mem_limit: 4g
+    volumes:
+      - annotation_data:/data
+
+  ollama:
+    image: ollama/ollama@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    # Published on loopback so the CLI and slow tests on the host can reach the same model.
+    ports:
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+    mem_limit: 8g
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 48
+
+  model-init:
+    image: ollama/ollama@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      MODEL_NAME: ${OPENAI_MODEL:-qwen2.5:1.5b}
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-ec"]
+    # Downloads the weights only when the volume does not have them yet (~1 GB once).
+    command: ['ollama show "$$MODEL_NAME" >/dev/null 2>&1 || exec ollama pull "$$MODEL_NAME"']
+
+volumes:
+  annotation_data:
+  ollama_models:

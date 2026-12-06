@@ -3,6 +3,9 @@ name: Именованные сущности
 task: ner
 labels: [PER, ORG, LOC, MISC]
 instruction: >-
-  Выделите PER (люди), ORG (организации), LOC (места), MISC (другие именованные сущности).
-  Индексы start/end считаются в символах Python, начиная с нуля; end не включается.
-  Сущности не должны пересекаться. Если сущностей нет, оставьте пустой список.
+  Выделите PER (люди), ORG (организации), LOC (места), MISC (другие имена собственные).
+  Впишите фрагмент так, как он написан в тексте, и выберите тип; позиции приложение вычислит само.
+  Сущности не должны пересекаться. Если сущностей нет, оставьте таблицу пустой.
+model_instruction: Find names of people (PER), organizations (ORG), locations (LOC) and other proper names (MISC). Copy each name exactly as written in the text.
+prompt_version: ner-cpu-v2
+seed: 42

@@ -1,0 +1,18 @@
+project_id: benchmark-sib200-en-ru
+name: SIB-200 · Темы текстов · EN / RU
+task: classification
+labels:
+- entertainment
+- geography
+- health
+- politics
+- science/technology
+- sports
+- travel
+instruction: Выберите основную тему текста. entertainment — развлечения, geography
+  — география, health — здоровье, politics — политика, science/technology — наука
+  и технологии, sports — спорт, travel — путешествия.
+model_instruction: Classify the main topic of the text. Return exactly one allowed
+  label.
+prompt_version: sib200-zero-shot-v1
+seed: 42

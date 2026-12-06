@@ -1,0 +1,27 @@
+.venv
+.git
+__pycache__
+.pytest_cache
+# Keep runtime databases and local downloads out of the build context.
+data/*
+!data/examples/
+data/examples/corpora/benchmarks/sib200.jsonl
+data/examples/corpora/benchmarks/wikineural.jsonl
+**/*.sqlite3*
+!data/examples/news20/news20.sqlite3
+*.tar*
+*.log
+artifacts
+.coverage*
+.ruff_cache
+.mypy_cache
+._*
+**/._*
+.DS_Store
+.git*
+*.pyc
+
+*.egg-info
+
+**/.env
+**/.env.*

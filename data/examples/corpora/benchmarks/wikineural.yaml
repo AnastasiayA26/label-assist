@@ -1,0 +1,15 @@
+project_id: benchmark-wikineural-en-ru
+name: WikiNEuRal · Именованные сущности · EN / RU
+task: ner
+labels:
+- PER
+- ORG
+- LOC
+- MISC
+instruction: Выделите PER (люди), ORG (организации), LOC (места), MISC (другие именованные
+  сущности). Позиции в тексте приложение вычислит само. Сущности не должны
+  пересекаться. Если сущностей нет, оставьте таблицу пустой.
+model_instruction: Find names of people (PER), organizations (ORG), locations (LOC) and
+  other proper names (MISC). Copy each name exactly as written in the text.
+prompt_version: ner-cpu-v2
+seed: 42

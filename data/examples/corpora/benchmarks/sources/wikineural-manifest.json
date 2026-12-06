@@ -1,0 +1,126 @@
+{
+  "dataset": "Babelscape/wikineural",
+  "source_revision": "74c9b9dca034bb1606a6769457983904bd976803",
+  "card_url": "https://huggingface.co/datasets/Babelscape/wikineural/resolve/74c9b9dca034bb1606a6769457983904bd976803/README.md",
+  "card_sha256": "fc6d497bece8c87f76cd69cc477c9e7be358e48598726784e94a5cfd6e0abdff",
+  "license": "CC BY-NC-SA 4.0",
+  "license_url": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "attribution": "Simone Tedeschi, Valentino Maiorca, Niccolò Campolungo, Francesco Cecconi and Roberto Navigli (2021), WikiNEuRal: Combined Neural and Knowledge-based Silver Data Creation for Multilingual NER.",
+  "paper": "https://aclanthology.org/2021.findings-emnlp.215/",
+  "annotation_origin": "Machine-generated silver NER labels provided by WikiNEuRal (not independent human annotations).",
+  "conversion": "Same project bio_to_spans function. Join original tokens with one ASCII space including punctuation. Store strict BIO2 spans as Python Unicode code-point offsets, start inclusive and end exclusive. All selected rows pass project validate_label.",
+  "tag_names": [
+    "O",
+    "B-PER",
+    "I-PER",
+    "B-ORG",
+    "I-ORG",
+    "B-LOC",
+    "I-LOC",
+    "B-MISC",
+    "I-MISC"
+  ],
+  "deduplicate": "Within each split, keep first text by source row after whitespace folding, NFC and casefold. Remove cross-language duplicate keys from both splits.",
+  "cross_language_duplicates": 0,
+  "length_measure": "Count Unicode alphanumeric word groups, hyphens/apostrophes internal: [^\\W_]+(?:[-‐‑’'][^\\W_]+)*",
+  "quartiles": "Inclusive nearest-rank quartiles of pooled EN and RU word lengths after deduplication within common length range; Q1 includes the first cut.",
+  "common_word_count_range": [
+    1,
+    87
+  ],
+  "pooled_eligible_rows": 22341,
+  "bin_word_ranges_inclusive": {
+    "Q1": [
+      1,
+      11
+    ],
+    "Q2": [
+      12,
+      16
+    ],
+    "Q3": [
+      17,
+      22
+    ],
+    "Q4": [
+      23,
+      87
+    ]
+  },
+  "random_seed": 42,
+  "selection": "Within each language, random.Random(f'{seed}:{lang}').sample 125 per bin in source-row order, then shuffle selected rows with same generator.",
+  "languages": {
+    "en": {
+      "source_url": "https://huggingface.co/datasets/Babelscape/wikineural/resolve/74c9b9dca034bb1606a6769457983904bd976803/data/test_en-00000-of-00001.parquet",
+      "sha256_source": "6062b40d88ddf1cbce2bba1fc0e5ec40ab789943a919088ce113131790a3870d",
+      "source_rows": 11597,
+      "removed": {
+        "invalid_row": 370
+      },
+      "outside_common_range": 2,
+      "eligible_rows": 11225,
+      "eligible_per_bin": [
+        2051,
+        2760,
+        2857,
+        3557
+      ],
+      "selected_rows": 500,
+      "selected_per_bin": [
+        125,
+        125,
+        125,
+        125
+      ],
+      "selected_length_range": [
+        3,
+        61
+      ],
+      "selected_gold_entities": {
+        "MISC": 196,
+        "PER": 227,
+        "LOC": 196,
+        "ORG": 149
+      },
+      "selected_empty_gold": 0,
+      "output": "ner-en.jsonl",
+      "sha256_output": "340317657b88bb18b90e4c2d2908090cb7a55ad70e05395331ce152105d004e7"
+    },
+    "ru": {
+      "source_url": "https://huggingface.co/datasets/Babelscape/wikineural/resolve/74c9b9dca034bb1606a6769457983904bd976803/data/test_ru-00000-of-00001.parquet",
+      "sha256_source": "df899af8d85325ac5219971e29477d54813c9db60397ed16af2df7b15a59230b",
+      "source_rows": 11580,
+      "removed": {
+        "invalid_row": 464
+      },
+      "outside_common_range": 0,
+      "eligible_rows": 11116,
+      "eligible_per_bin": [
+        4296,
+        2887,
+        2185,
+        1748
+      ],
+      "selected_rows": 500,
+      "selected_per_bin": [
+        125,
+        125,
+        125,
+        125
+      ],
+      "selected_length_range": [
+        2,
+        71
+      ],
+      "selected_gold_entities": {
+        "LOC": 359,
+        "MISC": 125,
+        "PER": 162,
+        "ORG": 122
+      },
+      "selected_empty_gold": 0,
+      "output": "ner-ru.jsonl",
+      "sha256_output": "1c1bee8bc07a3ae8f25fc09ebfc91554702a2fe965b16e3cdc4d46b110078547"
+    }
+  }
+}

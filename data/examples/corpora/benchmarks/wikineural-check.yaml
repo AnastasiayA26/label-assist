@@ -1,0 +1,20 @@
+project_id: benchmark-wikineural-check
+name: WikiNEuRal · проверка эталона · 100 EN + 100 RU
+task: ner
+labels:
+- PER
+- ORG
+- LOC
+- MISC
+instruction: >-
+  Разметьте имена собственные вслепую: подсказки модели в этом проекте не запускаются,
+  исходная разметка WikiNEuRal скрыта. PER — люди (без должностей и слов вроде «короля»).
+  ORG — организации, компании, спортивные команды, партии, СМИ. LOC — страны, города,
+  регионы, реки, горы. MISC — другие имена собственные: национальности и языки (в том числе
+  со строчной буквы: «арабы», «английский»), события, произведения, продукты. Даты, числа
+  и обычные слова не размечайте. Границы — только само имя, без кавычек и без нарицательных
+  слов перед ним («сборную», «компании»). Если сущностей нет, оставьте таблицу пустой.
+model_instruction: Find names of people (PER), organizations (ORG), locations (LOC) and
+  other proper names (MISC). Copy each name exactly as written in the text.
+prompt_version: ner-cpu-v2
+seed: 42

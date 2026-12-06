@@ -1,0 +1,2 @@
+# For pip users. The reproducible workflow uses uv sync --locked.
+.
