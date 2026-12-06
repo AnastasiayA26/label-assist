@@ -4,16 +4,19 @@
 
 ## Запуск
 
-Нужны Docker с Compose v2, около 6 ГБ места и 8 ГБ оперативной памяти. GPU не нужен.
+Нужны Docker с Compose v2 и около 6 ГБ места; рекомендуется 16 ГБ оперативной памяти. GPU не нужен. После клонирования запуск выполняется одной командой Compose:
 
 ```bash
 git clone https://github.com/AnastasiayA26/label-assist.git
 cd label-assist
-APP_IMAGE=ghcr.io/anastasiaya26/label-assist:latest docker compose pull app
-APP_IMAGE=ghcr.io/anastasiaya26/label-assist:latest docker compose up --no-build
+APP_IMAGE=ghcr.io/anastasiaya26/label-assist:latest docker compose up --pull always --no-build
 ```
 
 Откройте <http://127.0.0.1:8501>. При первом запуске Ollama скачает `qwen2.5:1.5b` (~1 ГБ). Модель и разметка сохраняются в Docker-томах. Для сборки из исходников: `docker compose up --build`. Настройки — в [.env.example](.env.example), логи — `docker compose logs app`.
+
+**Модель:** [Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct), квантизация Q4_K_M, [тег Ollama `qwen2.5:1.5b`](https://ollama.com/library/qwen2.5:1.5b). Готовая модель работает на CPU в отдельном контейнере Ollama, обучение не используется. Приложение обращается только к OpenAI-совместимому HTTP API `/v1/chat/completions`; адрес и модель задаются через `OPENAI_BASE_URL` и `OPENAI_MODEL`. Для внешнего сервера задайте также `OPENAI_API_KEY` и запустите `docker compose up --build --no-deps app`. В оценке использован локальный тег `qwen2.5:1.5b-2t`: те же веса с `num_thread=2`.
+
+Первый запуск требует интернета для загрузки образов и весов; затем локальная модель работает без облачного API. Compose ограничивает приложение 4 ГБ, Ollama — 8 ГБ. Классификация читает первые 6000 символов, NER обрабатывает длинные тексты частями. PDF должен содержать текстовый слой; OCR не поддерживается. Подсказки требуют проверки человеком; вход по имени рассчитан на доверенную учебную группу.
 
 ## Работа с текстами
 
@@ -33,7 +36,17 @@ APP_IMAGE=ghcr.io/anastasiaya26/label-assist:latest docker compose up --no-build
 
 ![Архитектура Annotation Lab](docs/images/architecture.svg)
 
-Streamlit и CLI используют общий код `annotator/`, SQLite хранит подсказки и ответы раздельно, модель вызывается через OpenAI-совместимый HTTP API. В NER модель возвращает текст имени и тип, а позиции вычисляет код.
+Streamlit и CLI используют общий код `annotator/`, чтобы правила проверки и экспорта совпадали. SQLite не требует отдельного сервера и хранит подсказки, ответы людей и арбитраж раздельно. HTTP API позволяет менять сервер модели без изменения кода. В NER модель возвращает текст имени и тип, а позиции вычисляет код, чтобы проверять границы по исходной строке.
+
+## Качество модели
+
+| Проверка | Результат |
+|---|---|
+| SIB-200, 459 текстов EN + 459 RU, первая предложенная тема | EN **55,3%**, RU **54,9%** |
+| Та же выборка, верная тема среди трёх предложенных | EN **63,8%**, RU **62,1%** |
+| NER, 17 локальных примеров и 34 эталонные сущности | F1 с точными границами и подробным типом **46,6%** |
+
+Эталон SIB-200 сопоставлен с 9 из 20 тем; остальные 11 не оценивались. Выборка NER небольшая. [Метрики по категориям и методика подсчёта](docs/METRICS.md); тексты и ответы модели в репозиторий не включены.
 
 ## Откуда скачать данные
 
@@ -55,6 +68,8 @@ uv run --locked pytest
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy
+uv run --locked pre-commit install
+uv run --locked pre-commit run --all-files
 ```
 
-242 теста проходят без сервера модели, ещё 4 интеграционных запускаются отдельно; покрытие `annotator/` — 95,6%. [GitHub Actions](https://github.com/AnastasiayA26/label-assist/actions/workflows/ci.yml) проверяет код и публикует [Docker-образ](https://github.com/AnastasiayA26/label-assist/pkgs/container/label-assist) с тегами `latest` и `sha-<коммит>`.
+243 теста проходят без сервера модели, ещё 4 интеграционных запускаются отдельно; покрытие `annotator/` — 95,6%. [GitHub Actions](https://github.com/AnastasiayA26/label-assist/actions/workflows/ci.yml) проверяет код и публикует [Docker-образ](https://github.com/AnastasiayA26/label-assist/pkgs/container/label-assist) с тегами `latest` и `sha-<коммит>`.

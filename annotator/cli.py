@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -109,7 +110,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "prelabel" and result.get("errors"):
             return 1
         return 0
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, sqlite3.Error) as exc:
         LOG.error(
             "CLI command failed",
             extra={"event": "cli_error", "command": args.command, "error": str(exc)},
