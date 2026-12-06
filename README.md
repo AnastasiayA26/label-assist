@@ -9,7 +9,14 @@
 ```bash
 git clone https://github.com/AnastasiayA26/label-assist.git
 cd label-assist
-APP_IMAGE=ghcr.io/anastasiaya26/label-assist:latest docker compose up --pull always --no-build
+APP_IMAGE=fansic04/label-assist:latest docker compose up --pull always --no-build
+```
+
+В PowerShell после клонирования и перехода в `label-assist`:
+
+```powershell
+$env:APP_IMAGE = "fansic04/label-assist:latest"
+docker compose up --pull always --no-build
 ```
 
 Откройте <http://127.0.0.1:8501>. При первом запуске Ollama скачает `qwen2.5:1.5b` (~1 ГБ). Модель и разметка сохраняются в Docker-томах. Для сборки из исходников: `docker compose up --build`. Настройки — в [.env.example](.env.example), логи — `docker compose logs app`.
@@ -72,4 +79,4 @@ uv run --locked pre-commit install
 uv run --locked pre-commit run --all-files
 ```
 
-243 теста проходят без сервера модели, ещё 4 интеграционных запускаются отдельно; покрытие `annotator/` — 95,6%. [GitHub Actions](https://github.com/AnastasiayA26/label-assist/actions/workflows/ci.yml) проверяет код и публикует [Docker-образ](https://github.com/AnastasiayA26/label-assist/pkgs/container/label-assist) с тегами `latest` и `sha-<коммит>`.
+243 теста проходят без сервера модели, ещё 4 интеграционных запускаются отдельно; покрытие `annotator/` — 95,6%. [GitHub Actions](https://github.com/AnastasiayA26/label-assist/actions/workflows/ci.yml) проверяет код и собирает образ. Готовый образ — [Docker Hub `fansic04/label-assist:latest`](https://hub.docker.com/r/fansic04/label-assist).
