@@ -39,13 +39,13 @@ Streamlit и CLI используют общий код `annotator/`, SQLite х�
 
 Тексты, готовые подсказки, демонстрационные базы и выборки не входят в Git и Docker-образ. Данные можно скачать у авторов; TSV и Parquet перед импортом преобразуйте в JSONL или CSV по [схеме](docs/SCHEMA.md).
 
-| Источник | Скачать | Лицензия данных |
-|---|---|---|
-| [SIB-200](https://github.com/dadelani/sib-200) | тестовые TSV: [EN](https://raw.githubusercontent.com/dadelani/sib-200/efad32e0fc601cfbfdf5ca80672f29697f6f401f/data/annotated/eng_Latn/test.tsv), [RU](https://raw.githubusercontent.com/dadelani/sib-200/efad32e0fc601cfbfdf5ca80672f29697f6f401f/data/annotated/rus_Cyrl/test.tsv) | CC BY-SA 4.0 |
-| [WikiNEuRal](https://huggingface.co/datasets/Babelscape/wikineural) | тестовые Parquet: [EN](https://huggingface.co/datasets/Babelscape/wikineural/resolve/74c9b9dca034bb1606a6769457983904bd976803/data/test_en-00000-of-00001.parquet), [RU](https://huggingface.co/datasets/Babelscape/wikineural/resolve/74c9b9dca034bb1606a6769457983904bd976803/data/test_ru-00000-of-00001.parquet) | CC BY-NC-SA 4.0 |
-| AG News | [Файлы набора](https://huggingface.co/datasets/fancyzhx/ag_news/tree/eb185aade064a813bc0b7f42de02595523103ca4) | в карточке не указана; см. условия первоисточника |
-| Wikipedia | [Файлы набора](https://huggingface.co/datasets/wikimedia/wikipedia/tree/main) | CC BY-SA 3.0 / GFDL |
-| Wikivoyage | дампы: [EN](https://dumps.wikimedia.org/enwikivoyage/latest/), [RU](https://dumps.wikimedia.org/ruwikivoyage/latest/) | CC BY-SA; версия — по источнику |
+| Источник | Скачать |
+|---|---|
+| [SIB-200](https://github.com/dadelani/sib-200) | тестовые TSV: [EN](https://raw.githubusercontent.com/dadelani/sib-200/efad32e0fc601cfbfdf5ca80672f29697f6f401f/data/annotated/eng_Latn/test.tsv), [RU](https://raw.githubusercontent.com/dadelani/sib-200/efad32e0fc601cfbfdf5ca80672f29697f6f401f/data/annotated/rus_Cyrl/test.tsv) |
+| [WikiNEuRal](https://huggingface.co/datasets/Babelscape/wikineural) | тестовые Parquet: [EN](https://huggingface.co/datasets/Babelscape/wikineural/resolve/74c9b9dca034bb1606a6769457983904bd976803/data/test_en-00000-of-00001.parquet), [RU](https://huggingface.co/datasets/Babelscape/wikineural/resolve/74c9b9dca034bb1606a6769457983904bd976803/data/test_ru-00000-of-00001.parquet) |
+| AG News | [Файлы набора](https://huggingface.co/datasets/fancyzhx/ag_news/tree/eb185aade064a813bc0b7f42de02595523103ca4) |
+| Wikipedia | [Файлы набора](https://huggingface.co/datasets/wikimedia/wikipedia/tree/main) |
+| Wikivoyage | дампы: [EN](https://dumps.wikimedia.org/enwikivoyage/latest/), [RU](https://dumps.wikimedia.org/ruwikivoyage/latest/) |
 
 ## Проверки
 
