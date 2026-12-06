@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="430" viewBox="0 0 1040 430" role="img" aria-labelledby="title desc">
+  <title id="title">Архитектура Annotation Lab</title>
+  <desc id="desc">Streamlit и CLI вызывают предразметку и модули работы с разметкой. Предразметка получает черновик от Qwen через HTTP и сохраняет проверенный ответ. SQLite хранит подсказки, ответы людей и решения арбитра.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/></marker>
+  </defs>
+  <rect width="1040" height="430" rx="18" fill="#f8fafc"/>
+  <g fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M 254 192 H 302 V 107 H 350"/>
+    <path d="M 254 238 H 302 V 322 H 350"/>
+    <path d="M 490 170 V 259"/>
+    <path d="M 630 107 H 773" marker-start="url(#arrow)"/>
+    <path d="M 630 322 H 773" marker-start="url(#arrow)"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+    <g fill="#fff" stroke="#cbd5e1" stroke-width="1.5">
+      <rect x="24" y="147" width="230" height="136" rx="12"/>
+      <rect x="350" y="44" width="280" height="126" rx="12"/>
+      <rect x="350" y="260" width="280" height="126" rx="12"/>
+      <rect x="774" y="44" width="242" height="126" rx="12"/>
+      <rect x="774" y="260" width="242" height="126" rx="12"/>
+    </g>
+    <g fill="#0f172a" font-size="21" font-weight="600">
+      <text x="139" y="184">Streamlit · CLI</text>
+      <text x="490" y="81">Предразметка</text>
+      <text x="490" y="297">Разметка и отчёты</text>
+      <text x="895" y="81">Ollama · Qwen</text>
+      <text x="895" y="297">SQLite</text>
+    </g>
+    <g fill="#475569" font-size="17">
+      <text x="139" y="217">Аннотатор / арбитр</text>
+      <text x="139" y="249">ui/app.py · cli.py</text>
+      <text x="490" y="113">Промпт → проверка ответа</text>
+      <text x="490" y="144">annotator/prelabel.py</text>
+      <text x="490" y="329">db.py · reports.py</text>
+      <text x="490" y="360">exporters.py</text>
+      <text x="895" y="113">Qwen2.5-1.5B</text>
+      <text x="895" y="144">Черновик разметки</text>
+      <text x="895" y="329">Подсказки и ответы</text>
+      <text x="895" y="360">Решения арбитра</text>
+      <text x="702" y="94">HTTP · JSON</text>
+      <text x="702" y="309">Чтение / запись</text>
+      <text x="559" y="216">Сохранение</text>
+    </g>
+  </g>
+</svg>
