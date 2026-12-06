@@ -7,6 +7,7 @@ data/*
 !data/examples/
 data/examples/corpora/benchmarks/sib200.jsonl
 data/examples/corpora/benchmarks/wikineural.jsonl
+data/examples/corpora/practice/documents.jsonl
 **/*.sqlite3*
 !data/examples/news20/news20.sqlite3
 *.tar*

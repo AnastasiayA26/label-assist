@@ -9,6 +9,8 @@ __pycache__/
 # Restore the full benchmark queues on demand. Keep their configs and attribution.
 /data/examples/corpora/benchmarks/sib200.jsonl
 /data/examples/corpora/benchmarks/wikineural.jsonl
+# Third-party practice texts stay local; source links are in practice/README.md.
+/data/examples/corpora/practice/documents.jsonl
 artifacts/
 *.sqlite3*
 !/data/examples/news20/news20.sqlite3
