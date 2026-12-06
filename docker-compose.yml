@@ -1,4 +1,4 @@
-# Full local demo on CPU with one command:  docker compose up --build
+# Local application on CPU with one command:  docker compose up --build
 # Then open http://127.0.0.1:8501 (APP_PORT changes the port).
 #
 # Services: ollama (OpenAI-compatible model server) -> model-init (pulls the model once

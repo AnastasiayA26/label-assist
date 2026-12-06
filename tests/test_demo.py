@@ -1,250 +1,144 @@
-"""Synthetic demonstration fixtures are isolated from actual human experiments."""
+"""Startup creates empty projects and preserves all existing database contents."""
 
-import json
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+import yaml
 
 from annotator.config import ProjectConfig
 from annotator.db import Store
-from annotator.exporters import export_data, export_rows
-from annotator.reports import build_report
-from scripts.bootstrap import (
-    PRACTICE,
-    apply_hints,
-    practice_records,
-    seed_news20,
-    seed_practice,
-    text_hash,
+
+REPO = Path(__file__).resolve().parents[1]
+TABLES = (
+    "project",
+    "item",
+    "annotation",
+    "assignment",
+    "adjudication",
+    "project_label",
+    "model_cache",
 )
-from scripts.demo_annotations import ANNOTATORS, FIXTURE_MODEL, seed_demo
 
 
-def snapshot(store, project_id):
-    with closing(store.connect()) as connection:
+@pytest.fixture
+def app_root(tmp_path):
+    root = tmp_path / "app"
+    (root / "project").mkdir(parents=True)
+    (root / "scripts").mkdir()
+    shutil.copyfile(REPO / "scripts/bootstrap.py", root / "scripts/bootstrap.py")
+    for name, task, labels in (
+        ("news", "classification", ["yes", "no"]),
+        ("ner", "ner", ["PER", "ORG"]),
+    ):
+        config = ProjectConfig(
+            project_id=f"working-{name}",
+            name=name,
+            task=task,
+            labels=labels,
+            instruction="Choose a label",
+        )
+        (root / "project" / f"{name}.yaml").write_text(yaml.safe_dump(config.model_dump()))
+    return root
+
+
+def run_bootstrap(root, db, skip_demo=None):
+    env = {
+        **os.environ,
+        "LABEL_DB": str(db),
+        "PYTHONPATH": str(REPO),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    env.pop("SKIP_DEMO", None)
+    if skip_demo is not None:
+        env["SKIP_DEMO"] = skip_demo
+    result = subprocess.run(
+        [sys.executable, str(root / "scripts/bootstrap.py")],
+        cwd=root,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def snapshot(store):
+    with closing(store.connect()) as conn:
         return {
-            "project": [
-                tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM project WHERE project_id=?", (project_id,)
-                )
-            ],
-            "items": [
-                tuple(row)
-                for row in connection.execute(
-                    "SELECT * FROM item WHERE project_id=? ORDER BY id", (project_id,)
-                )
-            ],
-            "annotations": [
-                tuple(row)
-                for row in connection.execute(
-                    "SELECT a.* FROM annotation a JOIN item i ON i.id=a.item_id WHERE i.project_id=? ORDER BY a.id",
-                    (project_id,),
-                )
-            ],
-            "assignments": [
-                tuple(row)
-                for row in connection.execute(
-                    "SELECT a.* FROM assignment a JOIN item i ON i.id=a.item_id WHERE i.project_id=? ORDER BY a.id",
-                    (project_id,),
-                )
-            ],
-            "adjudications": [
-                tuple(row)
-                for row in connection.execute(
-                    "SELECT a.* FROM adjudication a JOIN item i ON i.id=a.item_id WHERE i.project_id=? ORDER BY a.item_id",
-                    (project_id,),
-                )
-            ],
+            table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+            for table in TABLES
         }
 
 
-def test_news_sample_remaps_item_ids_and_preserves_a_presenters_decision(tmp_path):
-    store = Store(tmp_path / "demo.sqlite3")
-    seed_demo(store)
-    previous = snapshot(store, "demo-classification")
-    path = Path(__file__).resolve().parents[1] / "data/examples/news20/news20.sqlite3"
-    project = "demo-news20"
-
-    assert seed_news20(store, path)
-    stats = store.stats(project)
-    assert (stats["items"], stats["human_annotations"], stats["model_annotations"]) == (20, 40, 20)
-    unresolved = store.disagreements(project)
-    assert unresolved
-    case = unresolved[0]
-    original_count = len(export_rows(store, project))
-    store.adjudicate(case["id"], "presenter", case["annotations"][0]["label"])
-    assert not seed_news20(store, path)
-    assert len(export_rows(store, project)) == original_count + 1
-    assert snapshot(store, "demo-classification") == previous
-    with closing(store.connect()) as conn:
-        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
-
-
-def test_demo_is_idempotent_and_never_changes_real_project(tmp_path):
-    store = Store(tmp_path / "data.sqlite3")
-    store.init_project(
-        ProjectConfig(
-            project_id="news-experiment",
-            name="Real experiment",
-            task="classification",
-            labels=["yes", "no"],
-            instruction="Select a label",
-        )
-    )
-    store.import_items(
-        "news-experiment", [{"text": "Real untouched experiment item"}], experiment=True
-    )
-    real_item = store.claim_next("news-experiment", "actual-person")
-    store.save_annotation(real_item["id"], "actual-person", {"label": "yes"}, 8.5, False)
-    original = snapshot(store, "news-experiment")
-    result = seed_demo(store)
-    assert result["annotation_source"] == "synthetic_test_fixtures_not_human_experiment"
-    assert set(result["projects"]) == {"demo-classification", "demo-ner-types"}
-    before = {name: snapshot(store, name) for name in result["projects"]}
-    repeated = seed_demo(store)
-    assert all(project["imported"] == 0 for project in repeated["projects"].values())
-    assert snapshot(store, "news-experiment") == original
-    assert {name: snapshot(store, name) for name in before} == before
-    for project_id in before:
-        config = store.get_project(project_id)
-        assert config.demo is True
-        assert "тестовые ответы" in config.name
-        rows = export_rows(store, project_id, policy="all")
-        assert all(row["model_id"] == FIXTURE_MODEL for row in rows if row["source"] == "model")
-        assert all(row["annotator"] in ANNOTATORS for row in rows if row["source"] == "human")
-
-
-def test_demo_metrics_consensus_disagreement_and_exports(tmp_path):
-    store = Store(tmp_path / "data.sqlite3")
-    seed_demo(store)
-    report = build_report(store, "demo-classification")
-    assert report["demo"] is True
-    assert any(
-        "synthetic test fixtures" in warning and "not a real human experiment" in warning
-        for warning in report["warnings"]
-    )
-    assert report["stats"]["items"] == 4
-    assert report["stats"]["human_annotations"] == 8
-    assert report["stats"]["model_annotations"] == 4
-    assert report["stats"]["adjudicated_items"] == 1
-    assert report["human_human"]["pooled"]["kappa"] == pytest.approx(0.2)
-    assert report["hint_acceptance"]["rate"] == pytest.approx(0.5)
-    assert report["experiment"]["complete"] is False
-    assert len(store.disagreements("demo-classification")) == 1
-    assert export_data(store, "demo-classification", tmp_path / "demo.jsonl") == 3
-    rows = [json.loads(line) for line in (tmp_path / "demo.jsonl").read_text().splitlines()]
-    assert len([r for r in rows if r["source"] == "adjudication"]) == 1
-    assert len(store.disagreements("demo-ner-types")) == 1
-    assert export_data(store, "demo-ner-types", tmp_path / "demo.conll", format="conll") == 2
-    assert "Иван\tB-PER.other" in (tmp_path / "demo.conll").read_text()
-    ner = build_report(store, "demo-ner-types")
-    # demo-B typed «Яндексе» as ORG.other: detailed spans differ, groups agree.
-    assert ner["human_human"]["pooled"]["span_f1"] == pytest.approx(0.75)
-    assert ner["group_level"]["human_human"]["span_f1"] == 1.0
-    assert (
-        export_data(store, "demo-ner-types", tmp_path / "groups.conll", format="conll", groups=True)
-        == 2
-    )
-    assert "Иван\tB-PER\n" in (tmp_path / "groups.conll").read_text()
-
-
-def test_demo_does_not_label_user_added_texts(tmp_path):
-    store = Store(tmp_path / "data.sqlite3")
-    seed_demo(store)
-    store.import_items(
-        "demo-classification", [{"text": "User-added text must not receive fixture labels"}]
-    )
-    seed_demo(store)
-    remaining = store.pending_model_items("demo-classification")
-    assert len(remaining) == 1
-    assert remaining[0]["text"] == "User-added text must not receive fixture labels"
-    with closing(store.connect()) as connection:
-        assert (
-            connection.execute(
-                "SELECT COUNT(*) FROM annotation WHERE item_id=?", (remaining[0]["id"],)
-            ).fetchone()[0]
-            == 0
-        )
-        assert (
-            connection.execute(
-                "SELECT COUNT(*) FROM assignment WHERE item_id=?", (remaining[0]["id"],)
-            ).fetchone()[0]
-            == 0
-        )
-
-
-def test_working_projects_start_with_texts_and_stored_hints(tmp_path):
-    store = Store(tmp_path / "data.sqlite3")
-    first = seed_practice(store)
-    assert set(first) == {"news-topics", "ner-types"}
-    for project, counts in first.items():
-        stats = store.stats(project)
-        assert stats["items"] == counts["texts_added"] > 10
-        # Every practice text and sample document comes with a stored model hint.
-        assert stats["model_annotations"] == counts["hints_added"] == stats["items"]
-        assert not store.pending_model_items(project)
-        assert build_report(store, project)["gold_quality"]["model"]["items"] > 0
-    assert seed_practice(store) == {
-        project: {"texts_added": 0, "hints_added": 0} for project in first
+@pytest.mark.parametrize("skip_demo", [None, "1"])
+def test_startup_creates_only_empty_configured_projects_without_bundled_data(
+    tmp_path, app_root, skip_demo
+):
+    db = tmp_path / "fresh.sqlite3"
+    assert not (app_root / "data").exists()
+    run_bootstrap(app_root, db, skip_demo)
+    store = Store(db)
+    assert {project["project_id"] for project in store.list_projects()} == {
+        "working-news",
+        "working-ner",
     }
+    before = snapshot(store)
+    assert all(not before[table] for table in TABLES if table != "project")
+    assert all(not project["demo"] for project in store.list_projects())
+    run_bootstrap(app_root, db, skip_demo)
+    assert snapshot(store) == before
+    assert not (app_root / "data").exists()
 
 
-def test_stored_hints_cover_every_practice_text():
-    root = Path(__file__).resolve().parents[1]
-    for name in PRACTICE:
-        project = "news-topics" if name == "news" else "ner-types"
-        hints = root / "data/examples/hints" / f"{project}.jsonl"
-        stored = {json.loads(line)["text_sha256"] for line in hints.read_text().splitlines()}
-        assert {text_hash(r["text"]) for r in practice_records(name)} <= stored, (
-            f"Run: python scripts/build_hints.py {name}"
-        )
-
-
-def test_hint_with_an_unknown_label_is_skipped(tmp_path):
-    store = Store(tmp_path / "data.sqlite3")
-    store.init_project(
-        ProjectConfig(
-            project_id="p", name="p", task="classification", labels=["a"], instruction="Pick"
-        )
-    )
-    store.import_items("p", [{"text": "Text"}])
-    hint = {"text_sha256": text_hash("Text"), "model_id": "m", "prompt_version": "v"}
-    assert apply_hints(store, "p", [{**hint, "label": {"label": "zzz"}}]) == 0
-    assert apply_hints(store, "p", [{**hint, "label": {"label": "a"}}]) == 1
-    assert apply_hints(store, "p", [{**hint, "label": {"label": "a"}}]) == 0
-
-
-def test_news_sample_upgrade_keeps_legacy_reviews_and_adds_current_topics(tmp_path):
-    store = Store(tmp_path / "upgrade.sqlite3")
-    legacy = ProjectConfig(
-        project_id="demo-news20",
-        name="Original news demo",
+def test_startup_preserves_existing_definitions_annotations_and_legacy_demos(tmp_path, app_root):
+    db = tmp_path / "existing.sqlite3"
+    store = Store(db)
+    existing = ProjectConfig(
+        project_id="working-news",
+        name="Existing project",
         task="classification",
-        labels=["World", "Sports", "Business", "Sci/Tech"],
-        instruction="Choose a topic",
-        demo=True,
+        labels=["old-a", "old-b"],
+        instruction="Existing instruction",
+        allow_custom_labels=True,
     )
+    store.init_project(existing)
+    store.add_label(existing.project_id, "Custom label", "reviewer")
+    store.import_items(existing.project_id, [{"text": "Existing text", "gold": {"label": "old-a"}}])
+    item = store.claim_next(existing.project_id, "anna")
+    store.save_model(item["id"], {"label": "old-a"}, "old-model", "old-prompt")
+    store.save_annotation(item["id"], "anna", {"label": "old-a"}, 2.0, True)
+    store.claim_next(existing.project_id, "boris")
+    store.save_annotation(item["id"], "boris", {"label": "old-b"}, 3.0, False)
+    store.adjudicate(item["id"], "reviewer", {"label": "old-a"})
+    store.import_items(existing.project_id, [{"text": "Pending user text"}])
+    store.claim_next(existing.project_id, "anna")
+    store.cache_put("existing-cache", {"label": {"label": "old-a"}})
+    legacy = existing.model_copy(update={"project_id": "demo-news20", "demo": True})
     store.init_project(legacy)
-    store.import_items(legacy.project_id, [{"text": "A preserved news item"}])
-    for person, label in [("anna", "World"), ("kate", "Business")]:
-        item = store.claim_next(legacy.project_id, person)
-        store.save_annotation(item["id"], person, {"label": label}, 4.0, False)
-    store.adjudicate(item["id"], "reviewer", {"label": "World"})
-    before = snapshot(store, legacy.project_id)
-    path = Path(__file__).resolve().parents[1] / "data/examples/news20/news20.sqlite3"
-    assert seed_news20(store, path)
-    assert snapshot(store, legacy.project_id) == before
-    current = "demo-news20-topics"
-    config = store.get_project(current)
-    assert len(config.labels) == 20 and config.suggestions == 3
-    assert store.stats(current)["items"] == 20
-    dispute = store.disagreements(current)[0]
-    count = len(export_rows(store, current))
-    store.adjudicate(dispute["id"], "presenter", dispute["annotations"][0]["label"])
-    assert not seed_news20(store, path)
-    assert len(export_rows(store, current)) == count + 1
-    assert snapshot(store, legacy.project_id) == before
+    store.import_items(legacy.project_id, [{"text": "Existing local demo text"}])
+    before = snapshot(store)
+
+    run_bootstrap(app_root, db)
+    after = snapshot(store)
+    assert set(before["project"]) < set(after["project"])
+    assert len(after["project"]) == len(before["project"]) + 1
+    assert {project["project_id"] for project in store.list_projects()} == {
+        "working-news",
+        "working-ner",
+        "demo-news20",
+    }
+    assert {table: rows for table, rows in after.items() if table != "project"} == {
+        table: rows for table, rows in before.items() if table != "project"
+    }
+    run_bootstrap(app_root, db)
+    assert snapshot(store) == after
     with closing(store.connect()) as conn:
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()

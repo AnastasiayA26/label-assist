@@ -19,7 +19,6 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +38,8 @@ from annotator.config import (
 )
 from annotator.db import Store
 from annotator.documents import DOCUMENT_TYPES, read_document
-from annotator.exporters import export_data, export_rows
-from annotator.importers import parse_records, read_records
+from annotator.exporters import export_data
+from annotator.importers import parse_records
 from annotator.logging_config import configure_logging
 from annotator.prelabel import MAX_INPUT_CHARS, OpenAIChatClient, predict_suggestion
 from annotator.reports import build_report
@@ -71,14 +70,14 @@ PAGE_GUIDES = {
         "два человека. Если их ответы разошлись, текст попадает сюда: арбитр видит оба ответа "
         "и подсказку модели (только для справки, модель не голосует) и сохраняет итоговую метку. "
         "Исходные ответы остаются в базе.\n\n"
-        "Входить не нужно: имя арбитра спрашивается при сохранении. Готовые примеры споров — "
-        "в демо-проектах (рядом с названием проекта указано число спорных текстов)."
+        "Входить не нужно: имя арбитра спрашивается при сохранении. "
+        "Рядом с названием проекта указано число спорных текстов."
     ),
     "Предразметка": (
         "**Здесь модель размечает весь проект заранее.** Это не замена людям: модель "
         "один раз проходит по всем новым текстам и сохраняет подсказки. Потом в «Разметке» "
         "подсказка появляется сразу, без ожидания модели. Нужна после загрузки большой пачки "
-        "текстов; для учебных текстов подсказки уже готовы."
+        "текстов."
     ),
     "Проекты и данные": (
         "**Здесь настраивают проекты.** Проект — это одна задача (тема текста или имена в "
@@ -91,17 +90,7 @@ PAGE_GUIDES = {
 COLORS = ["#e0e7ff", "#dcfce7", "#fef3c7", "#ffe4e6", "#cffafe", "#f3e8ff"]
 annotation_style.LABEL_OPACITY = 0.85
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
-SAMPLE_FILES = [
-    (Path(__file__).resolve().parents[1] / "data/examples/files" / name, about)
-    for name, about in (
-        ("news-ru.txt", "новость о хоккее, TXT"),
-        ("letter-ru.docx", "письмо с именами и организациями, Word"),
-        ("report-ru.pdf", "новость о городском бюджете, PDF"),
-        ("science-en.pdf", "English science news, PDF"),
-    )
-]
 ROOT = Path(__file__).resolve().parents[1]
-NEWS20_COMPARISON = ROOT / "data/examples/news20/comparison.csv"
 # Russian explanations of the label codes used by the bundled projects.
 LABEL_HELP = {
     "World": "мир и политика",
@@ -123,17 +112,6 @@ LABEL_HELP = {
 FRAGMENT, TYPE, OCCURRENCE = "Фрагмент текста", "Тип", "№ вхождения"
 TASK_CLASSIFICATION = "Тема текста (классификация)"
 TASK_NER = "Имена, организации, места (NER)"
-SHORT_EXAMPLES = {
-    "news": {
-        "Короткая новость": "Сборная России по хоккею выиграла финал чемпионата мира в овертайме.",
-        "Short news": "Shares of the chip maker jumped after record quarterly sales.",
-    },
-    "ner": {
-        "Короткая фраза": "Анна Белова из фонда «Тихая полка» приедет в Казань в понедельник.",
-        "Short sentence": "Alice joined Google in London.",
-    },
-}
-OWN_TEXT = "Свой текст"
 
 
 # Demo events go to the JSON log with lengths and counts only, never the text itself.
@@ -877,8 +855,7 @@ def project_selector(store: Store, projects: list[dict[str, Any]], page: str) ->
             list(names),
             format_func=lambda pid: names[pid],
             key="project_selector",
-            help="Проект — это задача, список меток и очередь текстов. Демо-проекты заполнены "
-            "учебными ответами для показа статистики и арбитража.",
+            help="Проект — это задача, список меток и очередь загруженных вами текстов.",
         )
     )
 
@@ -996,83 +973,8 @@ def disagreements_page(store: Store, config: ProjectConfig, username: str | None
             st.error(str(exc))
 
 
-def news20_comparison(store: Store, config: ProjectConfig) -> None:
-    project_id = config.project_id
-    with st.expander("Сравнить ответы по одной новости"):
-        with closing(store.connect()) as conn:
-            items = {
-                row["id"]: row
-                for row in conn.execute(
-                    "SELECT id, external_id, text FROM item WHERE project_id=? ORDER BY id",
-                    (project_id,),
-                )
-            }
-        if items:
-            item_id = st.selectbox(
-                "Новость",
-                list(items),
-                format_func=lambda key: items[key]["external_id"] or str(key),
-                key="news20_item",
-            )
-            st.text(items[item_id]["text"])
-            rows = [
-                row for row in export_rows(store, project_id, "all") if row["item_id"] == item_id
-            ]
-            reviewers = {
-                r["annotator"]: label_caption(r["label"]["label"], config)
-                for r in rows
-                if r["source"] == "human"
-            }
-            model = next(
-                (
-                    ", ".join(
-                        label_caption(label, config)
-                        for label in [r["label"]["label"], *r.get("alternatives", [])]
-                    )
-                    for r in rows
-                    if r["source"] == "model"
-                ),
-                "—",
-            )
-            decision = next((r for r in rows if r["source"] == "adjudication"), None)
-            final = "—"
-            if decision:
-                status = f"Решение арбитра · {decision['annotator']}"
-                final = label_caption(decision["label"]["label"], config)
-            elif len(reviewers) < 2:
-                status = "Ожидает ответов разметчиков"
-            elif len(set(reviewers.values())) == 1:
-                status = "Согласие разметчиков"
-                final = next(iter(reviewers.values()))
-            else:
-                status = "Ожидает решения арбитра"
-            labels = {"Qwen": model, "demo-A": "—", "demo-B": "—", **reviewers, "Итог": final}
-            st.dataframe(
-                [{"Источник": source, "Метка": label} for source, label in labels.items()],
-                hide_index=True,
-                use_container_width=True,
-            )
-            st.caption(status)
-        else:
-            st.caption("В проекте пока нет текстов.")
-    if NEWS20_COMPARISON.is_file():
-        st.download_button(
-            "Скачать исходную таблицу 20 новостей (CSV)",
-            NEWS20_COMPARISON.read_bytes(),
-            file_name="news20-comparison.csv",
-            mime="text/csv;charset=utf-8",
-            help="Снимок исходных текстов, подсказок Qwen и двух учебных ответов. Текущие решения арбитра доступны в разделе «Экспорт».",
-        )
-
-
 def stats_page(store: Store, config: ProjectConfig) -> None:
     st.subheader("Прогресс и качество")
-    if (
-        config.demo
-        and config.project_id in {"demo-news20", "demo-news20-topics"}
-        and config.task == "classification"
-    ):
-        news20_comparison(store, config)
     counts = store.stats(config.project_id)
     columns = st.columns(4)
     columns[0].metric("Текстов", counts.get("items", 0))
@@ -1383,20 +1285,6 @@ def projects_page(store: Store, selected: ProjectConfig | None) -> None:
         )
 
 
-def demo_examples(name: str) -> tuple[dict[str, str], dict[str, str]]:
-    """Return {title: text} and {title: language marker} for the demo picker."""
-    texts: dict[str, str] = {}
-    languages: dict[str, str] = {}
-    for title, text in SHORT_EXAMPLES[name].items():
-        texts[title] = text
-        languages[title] = "RU" if any("а" <= ch.lower() <= "я" for ch in text) else "EN"
-    for row in read_records(ROOT / "data/examples" / f"documents-{name}.jsonl"):
-        texts[row["title"]] = row["text"]
-        languages[row["title"]] = str(row.get("external_id", "")).split("-")[0].upper() or "—"
-    texts[OWN_TEXT] = ""
-    return texts, languages
-
-
 def _show_suggestion(
     config: ProjectConfig, text: str, suggestion: dict[str, Any], alternatives: list[str]
 ) -> None:
@@ -1504,7 +1392,7 @@ def demo_page() -> None:
 
 def _demo_steps() -> None:
 
-    st.subheader("Шаг 1. Выберите задачу и текст", anchor=False)
+    st.subheader("Шаг 1. Выберите задачу и добавьте свой текст", anchor=False)
     task = st.radio("Задача", [TASK_CLASSIFICATION, TASK_NER], horizontal=True)
     news = task == TASK_CLASSIFICATION
     name = "news" if news else "ner"
@@ -1520,18 +1408,10 @@ def _demo_steps() -> None:
             f"а затем выбирает для каждого подробный тип — их {len(config.labels)} в "
             f"{len(config.groups)} группах. Типы этого текста появятся после подсказки."
         )
-    examples, languages = demo_examples(name)
-    selected = st.selectbox(
-        "Пример текста",
-        list(examples),
-        key=f"demo-example:{name}",
-        format_func=lambda title: title if title == OWN_TEXT else f"{languages[title]} · {title}",
-        help="Есть короткие и длинные примеры на русском (RU) и английском (EN). Любой текст можно отредактировать.",
-    )
-    text_key = f"demo-text:{name}:{selected}"
-    # The box keeps its own state so that a loaded file can replace the example text.
-    st.session_state.setdefault(text_key, examples[selected])
-    upload_key = f"demo-file:{name}:{selected}"
+    text_key = f"demo-text:{name}"
+    # Keep pasted or uploaded text while the user corrects the annotation.
+    st.session_state.setdefault(text_key, "")
+    upload_key = f"demo-file:{name}"
 
     def load_file() -> None:
         file = st.session_state.get(upload_key)
@@ -1551,18 +1431,6 @@ def _demo_steps() -> None:
         help="Текст файла появится в поле ниже; его можно отредактировать. Скан без текстового "
         "слоя прочитать нельзя.",
     )
-    with st.expander("Примеры файлов для загрузки"):
-        st.caption(
-            "Скачайте пример и загрузите его кнопкой выше. Тексты и имена в них придуманы для демо."
-        )
-        for path, about in SAMPLE_FILES:
-            if path.exists():
-                st.download_button(
-                    f"{path.name} — {about}",
-                    path.read_bytes(),
-                    file_name=path.name,
-                    key=f"sample:{name}:{selected}:{path.name}",
-                )
     if error := st.session_state.pop("demo-file-error", None):
         st.error(error)
     text = st.text_area(
@@ -1572,7 +1440,7 @@ def _demo_steps() -> None:
         height=96 if len(st.session_state[text_key]) < 200 else 280,
         placeholder="Вставьте свой текст на русском или английском. Абзацы сохраняются.",
     )
-    identity = (task, selected, text)
+    identity = (task, text)
     state = st.session_state.get("demo_result")
     if state is not None and state["input"] != identity:
         st.session_state.pop("demo_result")
@@ -1745,7 +1613,7 @@ def _demo_steps() -> None:
     )
     st.caption(
         "Тот же формат выгружает раздел «Экспорт» для целого проекта. Чтобы попробовать ещё раз, "
-        "выберите другой пример или измените текст."
+        "измените текст или загрузите другой файл."
     )
 
 
@@ -1847,15 +1715,6 @@ def main() -> None:
     if projects:
         selected = project_selector(store, projects, page)
         config = store.get_project(selected) if selected else None
-    if config is not None and config.demo:
-        if config.project_id in {"demo-news20", "demo-news20-topics"}:
-            st.caption(
-                "Подсказки сохранены из прогона Qwen. Ответы разметчиков подготовлены для показа согласия и арбитража. Время их работы не измерялось."
-            )
-        elif config.project_id in {"demo-classification", "demo-ner-types"}:
-            st.caption(
-                "Подсказки, ответы demo-A и demo-B и время разметки — учебные примеры для показа статистики и арбитража."
-            )
     username = st.session_state.get("username")
     if page == "Разметка":
         username = _login(store)

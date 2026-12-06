@@ -1,4 +1,0 @@
-# Read by `streamlit run` from the project root (also inside the Docker image).
-[server]
-# Same limit as MAX_UPLOAD_BYTES in ui/app.py; larger files go through the CLI.
-maxUploadSize = 25

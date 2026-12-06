@@ -2,6 +2,7 @@
 
 import json
 import logging
+import shutil
 from contextlib import closing
 from pathlib import Path
 
@@ -176,8 +177,27 @@ def test_empty_database_has_project_setup_without_exception(tmp_path, monkeypatc
     assert not at.exception
     # The demo needs no database, so a fresh install opens it first.
     assert at.sidebar.radio(key="page").value == "Быстрое демо"
+    assert at.main.text_area[0].value == ""
+    assert not any(e.label == "Пример текста" for e in at.selectbox)
+    assert not at.get("download_button")
     select_page(at, "Проекты и данные")
     assert any("Проекты и исходные данные" in element.value for element in at.subheader)
+
+
+def test_clean_checkout_starts_without_bundled_data(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    (checkout / "ui").mkdir(parents=True)
+    shutil.copyfile(APP, checkout / "ui/app.py")
+    shutil.copytree(APP.parents[1] / "project", checkout / "project")
+    monkeypatch.chdir(checkout)
+    monkeypatch.delenv("LABEL_DB", raising=False)
+    assert not (checkout / "data").exists()
+    at = AppTest.from_file(str(checkout / "ui/app.py"), default_timeout=20).run()
+    assert not at.exception
+    assert at.main.text_area[0].value == ""
+    next(e for e in at.radio if e.label == "Задача").set_value(TASK_NER).run()
+    assert not at.exception and at.main.text_area[0].value == ""
+    assert Store(checkout / "data/annotations.sqlite3").list_projects() == []
 
 
 def test_classification_save_advances_and_does_not_reuse_label(configured_db):
@@ -229,77 +249,27 @@ def test_other_pages_render_without_annotations(configured_db):
         assert not at.exception, page
 
 
-@pytest.mark.parametrize(
-    ("project_id", "provenance"),
-    [("demo-news20", "Qwen"), ("demo-classification", "учебные примеры")],
-)
-def test_demo_project_identifies_hint_source(
-    configured_db, tmp_path, monkeypatch, project_id, provenance
-):
+@pytest.mark.parametrize("project_id", ["demo-news20", "demo-news20-topics", "demo-classification"])
+def test_legacy_projects_remain_available_on_regular_pages(configured_db, project_id):
     store, template = configured_db
-    config = template.model_copy(
-        update={"project_id": project_id, "name": project_id, "demo": True}
-    )
+    config = template.model_copy(update={"project_id": project_id, "name": "Stored", "demo": True})
     store.init_project(config)
-    csv_file = tmp_path / "comparison.csv"
-    csv_file.write_text("text,Qwen\nНовость,Sports\n", encoding="utf-8-sig")
-    monkeypatch.setattr("ui.app.NEWS20_COMPARISON", csv_file)
-    at = AppTest.from_string("from ui.app import main\nmain()", default_timeout=20).run()
-    select_page(at, "Статистика")
-    at.selectbox(key="project_selector").set_value(project_id).run()
-    for page in ("Статистика", "Предразметка", "Проекты и данные"):
-        select_page(at, page)
-        assert any(provenance in element.value for element in at.caption)
-        assert not any("уже сохранены тестовые подсказки" in element.value for element in at.info)
-        downloads = {element.proto.label for element in at.get("download_button")}
-        assert ("Скачать исходную таблицу 20 новостей (CSV)" in downloads) == (
-            page == "Статистика" and project_id == "demo-news20"
-        )
-
-
-@pytest.mark.parametrize("project_id", ["demo-news20", "demo-news20-topics"])
-def test_news20_comparison_reads_current_adjudication_from_sqlite(configured_db, project_id):
-    store, template = configured_db
-    config = template.model_copy(update={"project_id": project_id, "name": "News 20", "demo": True})
-    store.init_project(config)
-    store.import_items(
-        config.project_id,
-        [
-            {"external_id": "ru01", "text": "Первая новость"},
-            {"external_id": "en01", "text": "Second news item"},
-        ],
-    )
-    for name, label in [("demo-A", "yes"), ("demo-B", "no")]:
+    store.import_items(config.project_id, [{"text": "Stored text."}])
+    for name, label in [("anna", "yes"), ("boris", "no")]:
         disputed = store.claim_next(config.project_id, name)
         store.save_annotation(disputed["id"], name, {"label": label}, None, False)
-    store.save_model(disputed["id"], {"label": "yes"}, "Qwen", "test")
     at = AppTest.from_file(str(APP), default_timeout=20).run()
     select_page(at, "Статистика")
     at.selectbox(key="project_selector").set_value(project_id).run()
-
-    def displayed_labels():
-        return at.dataframe[0].value.set_index("Источник")["Метка"].to_dict()
-
-    assert at.selectbox(key="news20_item").options == ["ru01", "en01"]
-    assert any(element.value == "Первая новость" for element in at.text)
-    assert displayed_labels() == {"Qwen": "yes", "demo-A": "yes", "demo-B": "no", "Итог": "—"}
-    assert any("Ожидает решения арбитра" in element.value for element in at.caption)
-    store.adjudicate(disputed["id"], "reviewer", {"label": "no"})
-    at.run()
-    assert displayed_labels()["Итог"] == "no"
-    assert any("Решение арбитра" in element.value for element in at.caption)
-
-    empty = store.claim_next(config.project_id, "demo-A")
-    at.selectbox(key="news20_item").set_value(empty["id"]).run()
-    assert set(displayed_labels().values()) == {"—"}
-    assert any("Ожидает ответов" in element.value for element in at.caption)
-    store.save_annotation(empty["id"], "demo-A", {"label": "no"}, None, False)
-    store.claim_next(config.project_id, "demo-B")
-    store.save_annotation(empty["id"], "demo-B", {"label": "no"}, None, False)
-    at.run()
-    assert displayed_labels() == {"Qwen": "—", "demo-A": "no", "demo-B": "no", "Итог": "no"}
-    assert any("Согласие разметчиков" in element.value for element in at.caption)
-    assert not at.exception
+    assert {e.label: e.value for e in at.metric}["Текстов"] == "1"
+    assert not any(e.label == "Новость" for e in at.selectbox)
+    assert not any("20 новостей" in e.proto.label for e in at.get("download_button"))
+    select_page(at, "Разногласия")
+    assert any(e.value == "Stored text." for e in at.text)
+    for page in ("Экспорт", "Предразметка", "Проекты и данные"):
+        select_page(at, page)
+        assert at.selectbox(key="project_selector").value == project_id
+    assert store.stats(config.project_id)["human_annotations"] == 2
 
 
 def test_arbitration_confirmation_can_be_submitted(configured_db):
@@ -494,6 +464,7 @@ def test_ner_demo_shows_types_only_after_the_hint(configured_db, model_api):
 def test_failed_retry_keeps_confirmed_demo_download(configured_db, model_api):
     model_api.mock(side_effect=[reply({"labels": ["politics", "business"]}), httpx.Response(503)])
     at = AppTest.from_file(str(APP)).run()
+    at.main.text_area[0].set_value("The government announced new business rules.")
     button(at, "Получить подсказку").click().run()
     next(e for e in at.radio if e.label == "Ваша метка").set_value("business")
     button(at, "Подтвердить разметку").click().run()
@@ -506,6 +477,7 @@ def test_failed_retry_keeps_confirmed_demo_download(configured_db, model_api):
 def test_demo_switches_to_ner_without_reusing_classification(configured_db, model_api):
     model_api.mock(side_effect=[reply({"labels": ["politics"]}), reply({"entities": []})])
     at = AppTest.from_file(str(APP)).run()
+    at.main.text_area[0].set_value("The government announced new rules.")
     button(at, "Получить подсказку").click().run()
     assert not at.exception
     next(e for e in at.main.radio if e.label == "Задача").set_value(TASK_NER).run()
@@ -520,24 +492,12 @@ def test_demo_switches_to_ner_without_reusing_classification(configured_db, mode
     assert model_api.call_count == 2
 
 
-@pytest.mark.parametrize(
-    ("task", "filename"),
-    [
-        (TASK_CLASSIFICATION, "documents-news.jsonl"),
-        (TASK_NER, "documents-ner.jsonl"),
-    ],
-)
-def test_demo_switches_to_editable_multiline_documents(configured_db, model_api, task, filename):
+@pytest.mark.parametrize("task", [TASK_CLASSIFICATION, TASK_NER])
+def test_demo_accepts_pasted_multiline_documents(configured_db, model_api, task):
     at = AppTest.from_file(str(APP)).run()
     next(e for e in at.radio if e.label == "Задача").set_value(task).run()
-    picker = next(e for e in at.selectbox if e.label == "Пример текста")
-    docs = read_records(APP.parents[1] / "data/examples" / filename)
-    longest = max(docs, key=lambda row: len(row["text"]))
-    picker.set_value(longest["title"]).run()
-    assert not at.exception
-    assert at.text_area[0].value == longest["text"]
-    assert "\n\n" in longest["text"]
-    edit = longest["text"] + "\n\nМоя заметка."
+    assert at.text_area[0].value == ""
+    edit = "Встреча начинается завтра. " * 25 + "\n\nМоя заметка."
     at.text_area[0].set_value(edit).run()
     payload = {"label": "sport"} if task == TASK_CLASSIFICATION else {"entities": []}
     model_api.mock(
@@ -555,7 +515,7 @@ def test_demo_switches_to_editable_multiline_documents(configured_db, model_api,
         assert sent[-1]["text"].endswith("Моя заметка.")
     button(at, "Подтвердить разметку").click().run()
     assert at.session_state["demo_result"]["confirmed"] == payload
-    next(e for e in at.selectbox if e.label == "Пример текста").set_value("Свой текст").run()
+    at.text_area[0].set_value("").run()
     assert at.text_area[0].value == ""
     assert "demo_result" not in at.session_state
     assert not any(e.proto.label == "Скачать JSONL" for e in at.get("download_button"))
@@ -565,21 +525,16 @@ def test_demo_switches_to_editable_multiline_documents(configured_db, model_api,
 def test_demo_manual_ner_after_invalid_suggestion(configured_db, model_api, monkeypatch):
     at = AppTest.from_file(str(APP)).run()
     next(e for e in at.radio if e.label == "Задача").set_value(TASK_NER).run()
-    documents = read_records(APP.parents[1] / "data/examples/documents-ner.jsonl")
-    article = max(documents, key=lambda row: len(row["text"]))
-    next(e for e in at.selectbox if e.label == "Пример текста").set_value(article["title"]).run()
+    text = "Анна приехала в Тулу."
+    at.main.text_area[0].set_value(text)
     model_api.mock(return_value=reply({"entities": [{"start": 0, "end": 5, "label": "PER"}]}))
     button(at, "Получить подсказку").click().run()
     assert at.error and not at.exception
     assert model_api.call_count == 3
     assert at.session_state["demo_result"]["suggestion"] is None
     # AppTest exposes data_editor as read-only; supply the row an annotator enters.
-    entity = article["gold"]["entities"][-1]
-    fragment = article["text"][entity["start"] : entity["end"]]
-    occurrence = fragment_occurrences(article["text"], fragment).index(entity["start"]) + 1
-    monkeypatch.setattr(
-        st, "data_editor", lambda *_args, **_kwargs: rows((fragment, entity["label"], occurrence))
-    )
+    entity = {"start": 16, "end": 20, "label": "LOC.city"}
+    monkeypatch.setattr(st, "data_editor", lambda *_args, **_kwargs: rows(("Тулу", "LOC.city", 1)))
     downloads = {}
     monkeypatch.setattr(
         st, "download_button", lambda label, data, **kwargs: downloads.update({label: data})
@@ -587,7 +542,7 @@ def test_demo_manual_ner_after_invalid_suggestion(configured_db, model_api, monk
     button(at, "Подтвердить разметку").click().run()
     record = json.loads(downloads["Скачать JSONL"])
     assert not at.exception and record["suggestion"] is None and record["model"] is None
-    assert record["text"] == article["text"] and record["label"] == {"entities": [entity]}
+    assert record["text"] == text and record["label"] == {"entities": [entity]}
 
 
 def test_annotation_offers_ranked_topics_other_topic_and_new_labels(configured_db):
@@ -752,11 +707,9 @@ def test_disagreements_open_without_login_and_point_to_disputed_projects(configu
     assert store.stats(other.project_id)["adjudicated_items"] == 1
 
 
-def test_upload_widget_limit_matches_the_app_limit():
-    import tomllib
-
-    config = tomllib.loads((APP.parents[1] / ".streamlit/config.toml").read_text())
-    assert config["server"]["maxUploadSize"] * 1024 * 1024 == MAX_UPLOAD_BYTES
+def test_import_rejects_files_above_the_app_limit():
+    with pytest.raises(ValueError, match="не больше 25 МБ"):
+        parse_import(b"x" * (MAX_UPLOAD_BYTES + 1), "large.txt")
 
 
 def test_team_pages_start_with_the_same_task_switch_as_the_demo(configured_db):

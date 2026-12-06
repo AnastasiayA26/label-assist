@@ -1,19 +1,13 @@
 .venv/
 __pycache__/
 .pytest_cache/
-# Only the shared examples belong in version control. Experiment outputs
-# (data/metrics/: model answers, scores, checkpoints) stay local; README lists the
-# results and the commands that reproduce them from the original datasets.
-/data/*
-!/data/examples/
-# Restore the full benchmark queues on demand. Keep their configs and attribution.
-/data/examples/corpora/benchmarks/sib200.jsonl
-/data/examples/corpora/benchmarks/wikineural.jsonl
-# Third-party practice texts stay local; source links are in practice/README.md.
-/data/examples/corpora/practice/documents.jsonl
+# Texts, annotations and model answers stay local. Dataset download links are in README.
+/data/
+/.streamlit/
+# Local-only reconstruction utility depends on private selection manifests.
+/scripts/restore_benchmark_inputs.py
 artifacts/
 *.sqlite3*
-!/data/examples/news20/news20.sqlite3
 *.log
 *.tar.gz
 .coverage*

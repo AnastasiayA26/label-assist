@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import io
 import zipfile
-from pathlib import Path
 
 import pytest
 from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from annotator.documents import _join_lines, read_document
 
-FILES = Path(__file__).resolve().parents[1] / "data/examples/files"
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 
 
@@ -34,17 +33,44 @@ def pdf(encrypt: bool = False) -> bytes:
     return buffer.getvalue()
 
 
+def text_pdf() -> bytes:
+    writer = PdfWriter()
+    for text in ("Alice joined Example Corp.", "A second paragraph."):
+        page = writer.add_blank_page(width=200, height=200)
+        font = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 10 180 Td ({text}) Tj ET".encode("ascii"))
+        page[NameObject("/Contents")] = stream
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
 @pytest.mark.parametrize(
-    ("name", "start", "inside"),
+    ("raw", "name", "start", "inside"),
     [
-        ("news-ru.txt", "Хоккейный клуб", "Ирина Самойлова"),
-        ("letter-ru.docx", "Уважаемая Светлана Игоревна!", "Фонд «Тихая полка»"),
-        ("report-ru.pdf", "Городской совет Твери", "вагоностроительный завод «Тверской локомотив»"),
-        ("science-en.pdf", "Small satellite maps", "Alfred Wegener Institute in Bremen"),
+        ("Первый абзац.\n\nВторой абзац.".encode(), "text.txt", "Первый", "Второй"),
+        (b"\xef\xbb\xbfFirst paragraph.\n\nSecond paragraph.", "text.md", "First", "Second"),
+        (
+            docx("<w:p><w:r><w:t>Первый</w:t></w:r></w:p><w:p><w:r><w:t>Второй</w:t></w:r></w:p>"),
+            "text.docx",
+            "Первый",
+            "Второй",
+        ),
+        (text_pdf(), "text.pdf", "Alice", "second paragraph"),
     ],
 )
-def test_sample_files_read_as_whole_sentences(name, start, inside) -> None:
-    text = read_document((FILES / name).read_bytes(), name)
+def test_generated_documents_preserve_paragraphs(raw, name, start, inside) -> None:
+    text = read_document(raw, name)
     assert text.startswith(start) and inside in text
     assert "\n\n" in text  # Paragraphs are kept.
 

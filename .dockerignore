@@ -2,14 +2,12 @@
 .git
 __pycache__
 .pytest_cache
-# Keep runtime databases and local downloads out of the build context.
-data/*
-!data/examples/
-data/examples/corpora/benchmarks/sib200.jsonl
-data/examples/corpora/benchmarks/wikineural.jsonl
-data/examples/corpora/practice/documents.jsonl
+# Never include local text corpora, examples, model answers or databases.
+data
+.streamlit
+scripts/restore_benchmark_inputs.py
+tests
 **/*.sqlite3*
-!data/examples/news20/news20.sqlite3
 *.tar*
 *.log
 artifacts

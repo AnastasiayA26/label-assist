@@ -1,8 +1,8 @@
 """Measure topic (classification) hints of the configured model on a JSONL file with gold labels.
 
 Usage (model server from OPENAI_BASE_URL / OPENAI_MODEL):
-    python scripts/benchmark_topics.py data/examples/corpora/benchmarks/sib200.jsonl \
-        --project data/examples/corpora/benchmarks/sib200.yaml \
+    python scripts/benchmark_topics.py data/sib200.jsonl \
+        --project project/benchmarks/sib200.yaml \
         --output data/metrics/sib200-v2.json
 
 Gentle mode for a laptop: --max-texts 50 --pause 0.5 processes one batch and exits
@@ -15,9 +15,9 @@ Another label scheme: --gold-map maps each gold label to the project labels that
 as correct (e.g. SIB-200 science/technology -> science or technology); texts whose gold
 label is not in the map are skipped. The report then gives top-1 accuracy (the model's
 first topic) and top-k hit rate (any of its ranked topics), e.g.:
-    python scripts/benchmark_topics.py data/examples/corpora/benchmarks/sib200.jsonl \
+    python scripts/benchmark_topics.py data/sib200.jsonl \
         --project project/news.yaml \
-        --gold-map data/examples/corpora/benchmarks/sib200-to-news-topics.yaml \
+        --gold-map project/benchmarks/sib200-to-news-topics.yaml \
         --output data/metrics/sib200-news-topics.json
 by_gold_topic shows each gold topic; by_predicted_topic shows, for each first topic the
 model gave, how often it was right. Recount a saved report: --rescore REPORT.
@@ -170,9 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--rescore", type=Path, metavar="REPORT", help="Recompute a saved report's summary"
     )
-    parser.add_argument(
-        "--project", type=Path, default=Path("data/examples/corpora/benchmarks/sib200.yaml")
-    )
+    parser.add_argument("--project", type=Path, default=Path("project/benchmarks/sib200.yaml"))
     parser.add_argument("--output", type=Path)
     parser.add_argument(
         "--max-texts",

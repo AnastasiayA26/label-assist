@@ -1,8 +1,8 @@
 """Measure NER hints of the configured model on a JSONL file with gold spans.
 
 Usage (model server from OPENAI_BASE_URL / OPENAI_MODEL):
-    python scripts/benchmark_ner.py data/examples/corpora/benchmarks/wikineural.jsonl \
-        --project data/examples/corpora/benchmarks/wikineural.yaml \
+    python scripts/benchmark_ner.py data/wikineural.jsonl \
+        --project project/benchmarks/wikineural.yaml \
         --output data/metrics/wikineural-v2.json
 
 Gentle mode for a laptop: --max-texts 50 --pause 0.5 processes one batch and exits
@@ -241,9 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="With --rescore: score against these labels (e.g. a human consensus export)",
     )
-    parser.add_argument(
-        "--project", type=Path, default=Path("data/examples/corpora/benchmarks/wikineural.yaml")
-    )
+    parser.add_argument("--project", type=Path, default=Path("project/benchmarks/wikineural.yaml"))
     parser.add_argument("--output", type=Path)
     parser.add_argument("--limit", type=int, help="Use only the first N texts per language")
     parser.add_argument(

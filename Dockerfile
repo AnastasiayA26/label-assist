@@ -1,6 +1,7 @@
 FROM python:3.11-slim-bookworm AS dependencies
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     LABEL_DB=/data/annotations.sqlite3 STREAMLIT_BROWSER_GATHER_USAGE_STATS=false \
+    STREAMLIT_SERVER_MAX_UPLOAD_SIZE=25 \
     PATH="/app/.venv/bin:$PATH" UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 RUN pip install --no-cache-dir uv==0.11.31

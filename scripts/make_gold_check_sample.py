@@ -1,8 +1,8 @@
 """Pick a small WikiNEuRal subset for a blind human check of the automatic gold labels.
 
-Usage (after scripts/restore_benchmark_inputs.py):
+Usage (after preparing a local WikiNEuRal JSONL file):
     python scripts/make_gold_check_sample.py
-    label init data/examples/corpora/benchmarks/wikineural-check.yaml
+    label init project/benchmarks/wikineural-check.yaml
     label import benchmark-wikineural-check data/gold-check/wikineural-check.jsonl
 
 Takes the same number of texts from every length group of every language
@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_INPUT = ROOT / "data/examples/corpora/benchmarks/wikineural.jsonl"
+DEFAULT_INPUT = ROOT / "data/wikineural.jsonl"
 DEFAULT_OUTPUT = ROOT / "data/gold-check/wikineural-check.jsonl"
 
 
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
     if not args.input.exists():
-        parser.error(f"{args.input} not found: run scripts/restore_benchmark_inputs.py first")
+        parser.error(f"{args.input} not found: prepare the local WikiNEuRal JSONL input first")
     rows = [json.loads(line) for line in args.input.read_text("utf-8").splitlines() if line]
     chosen = pick(rows, args.per_group, args.seed)
     args.output.parent.mkdir(parents=True, exist_ok=True)
